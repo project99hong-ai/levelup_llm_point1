@@ -83,7 +83,6 @@ function Block({
   onToggle?: (id: string) => void;
 }) {
   const { item } = block;
-  const color = THEME_META[normalizeTheme(item.category)].color;
   const completed = item.status === 'completed';
   const pos = slotStyle(block.startMin, block.endMin, block.col, block.cols, startHour, hourHeight);
   const roomy = pos.height >= 40;
@@ -97,7 +96,7 @@ function Block({
         onPress={() => onPress?.(item.id)}
         style={({ pressed }) => [
           compact
-            ? [styles.block, styles.blockCompact, { borderLeftColor: color }]
+            ? [styles.block, styles.blockCompact]
             : [styles.blockCard, narrow && styles.blockCardNarrow, !roomy && styles.blockCardShort],
           (completed || item.status === 'skipped') && styles.blockDone,
           pressed && styles.pressed,
@@ -406,7 +405,6 @@ const styles = StyleSheet.create({
   weekDay: { borderLeftColor: '#F2F2F6', borderLeftWidth: 1, flex: 1, position: 'relative' },
   slot: { paddingHorizontal: 1.5, paddingVertical: 1, position: 'absolute' },
   block: {
-    borderLeftWidth: 3,
     borderRadius: 8,
     flex: 1,
     overflow: 'hidden',
@@ -415,7 +413,6 @@ const styles = StyleSheet.create({
   },
   blockCompact: {
     backgroundColor: colors.card,
-    borderLeftWidth: 2,
     borderRadius: 6,
     paddingHorizontal: 3,
     paddingVertical: 3,

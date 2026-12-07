@@ -2,7 +2,7 @@
   "expo": {
     "name": "LevelUp",
     "slug": "levelup",
-    "version": "1.2.0",
+    "version": "1.4.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "levelup",
@@ -11,6 +11,7 @@
       "supportsTablet": true
     },
     "android": {
+      "package": "com.levelup.planner",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -34,7 +35,20 @@
           "backgroundColor": "#ffffff"
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "AI 비서에게 음성으로 메시지를 입력하려면 마이크 권한이 필요해요.",
+          "speechRecognitionPermission": "말한 내용을 글자로 바꾸려면 음성 인식 권한이 필요해요."
+        }
+      ],
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "폰에 있는 캘린더 일정을 LevelUp으로 불러오려면 캘린더 권한이 필요해요."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

@@ -1,11 +1,13 @@
 import { router } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/client';
 import { beginGoogleConnect, runGoogleExport, runGoogleImport } from '@/src/api/googleCalendar';
 import { runTestPush } from '@/src/api/remoteNotify';
 import { syncPullAll } from '@/src/api/sync';
+import { readDeviceCalendars } from '@/src/calendar/deviceCalendar';
+import { importGoogleCalendars } from '@/src/calendar/googleSignIn';
 import { ScreenBackdrop } from '@/src/components/ScreenBackdrop';
 import { SoftCard } from '@/src/components/SoftCard';
 import { UnlockList } from '@/src/components/UnlockList';
@@ -18,6 +20,7 @@ import { useFriends } from '@/src/state/FriendContext';
 import { usePrivacy } from '@/src/state/PrivacyContext';
 import { useProgress } from '@/src/state/ProgressContext';
 import { useReview } from '@/src/state/ReviewContext';
+import { useSchedule } from '@/src/state/ScheduleContext';
 import type { SavedPlace, SavedPlaceLabel } from '@/src/storage/privacyStore';
 import { colors, radii } from '@/src/theme/tokens';
 
@@ -60,6 +63,7 @@ function failureMessage(reason?: string) {
 export default function ProfileScreen() {
   const { profile, level, ready: progressReady, setDisplayName, xpProgress } = useProgress();
   const { myCode, publishMyProfile } = useFriends();
+  const { replaceImported } = useSchedule();
   const { ready, state, submitWeeklyCheck } = useReview();
   const { ready: privacyReady, sensitiveEnabled, places, setSensitiveEnabled, upsertPlace, removePlace } =
     usePrivacy();
@@ -71,6 +75,9 @@ export default function ProfileScreen() {
   const [googleStatus, setGoogleStatus] = useState('');
   const [googleIsError, setGoogleIsError] = useState(false);
   const [googleBusy, setGoogleBusy] = useState<'connect' | 'import' | 'export' | null>(null);
+  const [deviceBusy, setDeviceBusy] = useState(false);
+  const [deviceStatus, setDeviceStatus] = useState('');
+  const [deviceIsError, setDeviceIsError] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushStatus, setPushStatus] = useState('');
   const [pushIsError, setPushIsError] = useState(false);
@@ -188,6 +195,46 @@ export default function ProfileScreen() {
           : `${result.imported}개를 가져왔어요.`
         : result.message;
       showGoogleStatus(message, !result.ok);
+    } finally {
+      googleBusyRef.current = null;
+      setGoogleBusy(null);
+    }
+  }
+
+  async function handleDeviceImport() {
+    if (deviceBusy) return;
+    setDeviceBusy(true);
+    setDeviceStatus('');
+    try {
+      const result = await readDeviceCalendars();
+      if (result.ok) await replaceImported('device', result.items);
+      setDeviceIsError(!result.ok);
+      setDeviceStatus(
+        result.ok
+          ? result.items.length === 0
+            ? '앞으로 2주 동안 불러올 일정이 없어요.'
+            : `캘린더 ${result.calendars}개에서 일정 ${result.items.length}개를 불러왔어요.`
+          : result.message,
+      );
+    } finally {
+      setDeviceBusy(false);
+    }
+  }
+
+  async function handleGoogleSignInImport() {
+    if (googleBusyRef.current) return;
+    googleBusyRef.current = 'import';
+    setGoogleBusy('import');
+    setGoogleStatus('');
+    try {
+      const result = await importGoogleCalendars();
+      if (result.ok) await replaceImported('google', result.items);
+      showGoogleStatus(
+        result.ok
+          ? `${result.email} · 캘린더 ${result.calendars}개에서 일정 ${result.items.length}개를 불러왔어요.`
+          : result.message,
+        !result.ok,
+      );
     } finally {
       googleBusyRef.current = null;
       setGoogleBusy(null);
@@ -561,33 +608,68 @@ export default function ProfileScreen() {
         </SoftCard>
 
         <SoftCard style={styles.card}>
+          <Text style={styles.cardTitle}>폰 캘린더</Text>
+          <Text style={styles.empty}>
+            폰에 연결된 모든 캘린더(구글·삼성·아웃룩 등)의 앞으로 2주 일정을 불러와요.
+          </Text>
+          {deviceStatus ? <Text style={deviceIsError ? styles.error : styles.empty}>{deviceStatus}</Text> : null}
+          <Pressable
+            accessibilityRole="button"
+            disabled={deviceBusy}
+            onPress={() => void handleDeviceImport()}
+            style={({ pressed }) => [styles.btn, (pressed || deviceBusy) && styles.pressed]}
+          >
+            <Text style={styles.btnText}>{deviceBusy ? '불러오는 중…' : '폰 캘린더 불러오기'}</Text>
+          </Pressable>
+        </SoftCard>
+
+        <SoftCard style={styles.card}>
           <Text style={styles.cardTitle}>Google 캘린더</Text>
-          <Text style={styles.empty}>내보내기를 쓰려면 연동을 다시 한 번 해주세요 (쓰기 권한).</Text>
-          {googleStatus ? <Text style={googleIsError ? styles.error : styles.empty}>{googleStatus}</Text> : null}
-          <Pressable
-            accessibilityRole="button"
-            disabled={googleBusy !== null}
-            onPress={handleGoogleConnect}
-            style={({ pressed }) => [styles.btn, (pressed || googleBusy !== null) && styles.pressed]}
-          >
-            <Text style={styles.btnText}>{googleBusy === 'connect' ? '여는 중…' : 'Google 캘린더 연동'}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            disabled={googleBusy !== null}
-            onPress={handleGoogleImport}
-            style={({ pressed }) => [styles.btn, (pressed || googleBusy !== null) && styles.pressed]}
-          >
-            <Text style={styles.btnText}>{googleBusy === 'import' ? '가져오는 중…' : '가져오기'}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            disabled={googleBusy !== null}
-            onPress={handleGoogleExport}
-            style={({ pressed }) => [styles.btn, (pressed || googleBusy !== null) && styles.pressed]}
-          >
-            <Text style={styles.btnText}>{googleBusy === 'export' ? '내보내는 중…' : '내보내기'}</Text>
-          </Pressable>
+          {Platform.OS !== 'web' ? (
+            <>
+              <Text style={styles.empty}>구글 계정으로 로그인해서 모든 캘린더의 앞으로 2주 일정을 불러와요.</Text>
+              {googleStatus ? <Text style={googleIsError ? styles.error : styles.empty}>{googleStatus}</Text> : null}
+              <Pressable
+                accessibilityRole="button"
+                disabled={googleBusy !== null}
+                onPress={() => void handleGoogleSignInImport()}
+                style={({ pressed }) => [styles.btn, (pressed || googleBusy !== null) && styles.pressed]}
+              >
+                <Text style={styles.btnText}>
+                  {googleBusy === 'import' ? '불러오는 중…' : 'Google 로그인으로 불러오기'}
+                </Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <Text style={styles.empty}>내보내기를 쓰려면 연동을 다시 한 번 해주세요 (쓰기 권한).</Text>
+              {googleStatus ? <Text style={googleIsError ? styles.error : styles.empty}>{googleStatus}</Text> : null}
+              <Pressable
+                accessibilityRole="button"
+                disabled={googleBusy !== null}
+                onPress={handleGoogleConnect}
+                style={({ pressed }) => [styles.btn, (pressed || googleBusy !== null) && styles.pressed]}
+              >
+                <Text style={styles.btnText}>{googleBusy === 'connect' ? '여는 중…' : 'Google 캘린더 연동'}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={googleBusy !== null}
+                onPress={handleGoogleImport}
+                style={({ pressed }) => [styles.btn, (pressed || googleBusy !== null) && styles.pressed]}
+              >
+                <Text style={styles.btnText}>{googleBusy === 'import' ? '가져오는 중…' : '가져오기'}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={googleBusy !== null}
+                onPress={handleGoogleExport}
+                style={({ pressed }) => [styles.btn, (pressed || googleBusy !== null) && styles.pressed]}
+              >
+                <Text style={styles.btnText}>{googleBusy === 'export' ? '내보내는 중…' : '내보내기'}</Text>
+              </Pressable>
+            </>
+          )}
         </SoftCard>
 
         <SoftCard style={styles.card}>

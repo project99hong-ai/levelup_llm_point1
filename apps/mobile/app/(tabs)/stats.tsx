@@ -3,7 +3,23 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ScreenBackdrop } from '@/src/components/ScreenBackdrop';
 import { SoftCard } from '@/src/components/SoftCard';
+import {
+  HeatmapCard,
+  OutcomeCard,
+  OverrunCard,
+  PlannedVsDoneCard,
+  StreakCard,
+  TrendCard,
+} from '@/src/components/StatsDashboardCards';
 import { ThemeBalanceCard } from '@/src/components/ThemeBalanceCard';
+import {
+  completionStreak,
+  outcomeBreakdown,
+  overrunReport,
+  plannedVsDone,
+  weekdayBandHeatmap,
+  weeklyTrend,
+} from '@/src/domain/dashboardStats';
 import {
   buildInsights,
   completionForDays,
@@ -51,6 +67,18 @@ export default function StatsScreen() {
     () => buildInsights({ period, themes, completion, prevCompletion }),
     [period, themes, completion, prevCompletion],
   );
+  const dashboard = useMemo(() => {
+    const nowISO = new Date().toISOString();
+    const days = periodDays(period, todayISO);
+    return {
+      outcomes: outcomeBreakdown(items, days, nowISO),
+      overrun: overrunReport(items, days),
+      planned: plannedVsDone(items, days),
+      streak: completionStreak(items, todayISO, nowISO),
+      trend: weeklyTrend(items, todayISO, nowISO),
+      heatmap: weekdayBandHeatmap(items, todayISO, nowISO),
+    };
+  }, [items, period, todayISO]);
 
   return (
     <ScreenBackdrop>
@@ -92,6 +120,13 @@ export default function StatsScreen() {
             </>
           )}
         </SoftCard>
+
+        <OutcomeCard title={`${periodLabel} 일정 결과`} data={dashboard.outcomes} />
+        <PlannedVsDoneCard title={`${periodLabel} 계획 대비 완료 시간`} data={dashboard.planned} />
+        <OverrunCard title={`${periodLabel} 늦은 마감`} data={dashboard.overrun} />
+        <StreakCard data={dashboard.streak} />
+        <TrendCard weeks={dashboard.trend} />
+        <HeatmapCard grid={dashboard.heatmap} />
 
         <SoftCard style={styles.card}>
           <Text style={styles.cardTitle}>개선사항</Text>

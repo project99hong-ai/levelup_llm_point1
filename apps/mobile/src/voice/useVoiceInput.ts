@@ -17,13 +17,23 @@ type Recognizer = {
 
 type RecognizerCtor = new () => Recognizer;
 
+function nativeRecognizerCtor(): RecognizerCtor | null {
+  try {
+    // Throws in Expo Go, which doesn't ship the native module; needs a dev build.
+    return require('expo-speech-recognition').ExpoWebSpeechRecognition as RecognizerCtor;
+  } catch {
+    return null;
+  }
+}
+
 function recognizerCtor(): RecognizerCtor | null {
-  if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+  if (Platform.OS !== 'web') return nativeRecognizerCtor();
+  if (typeof window === 'undefined') return null;
   const w = window as unknown as { SpeechRecognition?: RecognizerCtor; webkitSpeechRecognition?: RecognizerCtor };
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-/** Korean speech-to-text via the browser Web Speech API; unsupported on native (Expo Go) for now. */
+/** Korean speech-to-text: Web Speech API on web, expo-speech-recognition on native dev builds. */
 export function useVoiceInput() {
   const [listening, setListening] = useState(false);
   const recRef = useRef<Recognizer | null>(null);

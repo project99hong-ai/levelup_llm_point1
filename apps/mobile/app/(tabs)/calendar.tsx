@@ -7,7 +7,8 @@ import { ScreenBackdrop } from '@/src/components/ScreenBackdrop';
 import { DayGrid, WeekGrid } from '@/src/components/ScheduleGrid';
 import { TodoList } from '@/src/components/TodoList';
 import { WeekStrip } from '@/src/components/WeekStrip';
-import { THEME_META, normalizeTheme, type LifeTheme } from '@/src/domain/lifeTheme';
+import { THEME_META, normalizeTheme } from '@/src/domain/lifeTheme';
+import type { ScheduleItem } from '@/src/domain/schedule';
 import { useProgress } from '@/src/state/ProgressContext';
 import { useSchedule } from '@/src/state/ScheduleContext';
 import { colors, radii, shadows } from '@/src/theme/tokens';
@@ -27,6 +28,9 @@ const modes: { label: string; value: ViewMode }[] = [
 ];
 
 const weekdayLabels = ['일', '월', '화', '수', '목', '금', '토'];
+
+const MONTH_MAX_TITLES = 5;
+const MONTH_TITLE_CHARS = 5;
 
 function dateFromDayISO(dayISO: string) {
   const [year, month, day] = dayISO.split('-').map(Number);
@@ -94,13 +98,14 @@ export default function CalendarScreen() {
   useEffect(() => {
     if (params.view === 'todo') setView('todo');
   }, [params.view]);
-  const itemDays = useMemo(() => new Set(items.map((item) => localDayISO(new Date(item.startsAt)))), [items]);
-  const dayThemeColor = useMemo(() => {
-    const map = new Map<string, LifeTheme>();
-    for (const item of items) {
+  const itemsByDay = useMemo(() => {
+    const map = new Map<string, ScheduleItem[]>();
+    const sorted = [...items].sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+    for (const item of sorted) {
       const key = localDayISO(new Date(item.startsAt));
-      if (map.has(key)) continue;
-      map.set(key, normalizeTheme(item.category));
+      const list = map.get(key);
+      if (list) list.push(item);
+      else map.set(key, [item]);
     }
     return map;
   }, [items]);
@@ -212,9 +217,9 @@ export default function CalendarScreen() {
                 {monthCells.map((cell, index) => {
                   const cellISO = cell ? localDayISO(cell) : `blank-${index}`;
                   const active = cellISO === dayISO;
-                  const hasItem = cell ? itemDays.has(cellISO) : false;
-                  const theme = hasItem ? dayThemeColor.get(cellISO) : undefined;
-                  const dotColor = theme ? THEME_META[theme].color : undefined;
+                  const dayItems = cell ? itemsByDay.get(cellISO) ?? [] : [];
+                  const shown = dayItems.slice(0, MONTH_MAX_TITLES);
+                  const hidden = dayItems.length - shown.length;
 
                   return (
                     <Pressable
@@ -227,15 +232,22 @@ export default function CalendarScreen() {
                     >
                       {cell ? (
                         <>
-                          <Text style={[styles.monthDay, active && styles.monthDayActive]}>{cell.getDate()}</Text>
-                          <View
-                            style={[
-                              styles.monthDot,
-                              hasItem && styles.monthDotFilled,
-                              hasItem && dotColor ? { backgroundColor: dotColor } : null,
-                              active && styles.monthDotActive,
-                            ]}
-                          />
+                          <View style={[styles.monthDayBubble, active && styles.monthDayBubbleActive]}>
+                            <Text style={[styles.monthDay, active && styles.monthDayActive]}>{cell.getDate()}</Text>
+                          </View>
+                          {shown.map((item) => (
+                            <Text
+                              key={item.id}
+                              numberOfLines={1}
+                              style={[
+                                styles.monthTitle,
+                                { backgroundColor: `${THEME_META[normalizeTheme(item.category)].color}26` },
+                              ]}
+                            >
+                              {Array.from(item.title).slice(0, MONTH_TITLE_CHARS).join('')}
+                            </Text>
+                          ))}
+                          {hidden > 0 ? <Text style={styles.monthMore}>+{hidden}</Text> : null}
                         </>
                       ) : null}
                     </Pressable>
@@ -409,32 +421,45 @@ const styles = StyleSheet.create({
   },
   monthCell: {
     alignItems: 'center',
-    borderRadius: 16,
-    gap: 5,
-    height: 48,
-    justifyContent: 'center',
+    borderRadius: 10,
+    gap: 2,
+    minHeight: 64,
+    paddingHorizontal: 1,
+    paddingVertical: 3,
     width: `${100 / 7}%`,
   },
   monthCellActive: {
+    backgroundColor: colors.background,
+  },
+  monthDayBubble: {
+    alignItems: 'center',
+    borderRadius: radii.pill,
+    height: 24,
+    justifyContent: 'center',
+    width: 24,
+  },
+  monthDayBubbleActive: {
     backgroundColor: colors.chipActive,
   },
   monthDay: {
     color: colors.text,
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '500',
   },
   monthDayActive: {
     color: colors.card,
   },
-  monthDot: {
-    borderRadius: radii.pill,
-    height: 5,
-    width: 5,
+  monthTitle: {
+    alignSelf: 'stretch',
+    borderRadius: 4,
+    color: colors.text,
+    fontSize: 9,
+    lineHeight: 13,
+    overflow: 'hidden',
+    paddingHorizontal: 2,
   },
-  monthDotActive: {
-    backgroundColor: colors.accentBlue,
-  },
-  monthDotFilled: {
-    backgroundColor: colors.accentBlue,
+  monthMore: {
+    color: colors.textMuted,
+    fontSize: 9,
   },
 });
