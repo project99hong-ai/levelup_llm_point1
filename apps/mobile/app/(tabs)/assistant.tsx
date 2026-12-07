@@ -25,6 +25,7 @@ import {
   createChat,
   parseStoredChats,
   planProgress,
+  shouldOfferCalendarSave,
   updateChat,
   type AssistantChat,
   type AssistantChats,
@@ -275,8 +276,8 @@ export default function AssistantScreen() {
     pushBot(reply.text, { navigate: reply.navigate });
   }
 
-  async function send() {
-    const text = draft.trim();
+  async function send(quickReply?: string) {
+    const text = (quickReply ?? draft).trim();
     if (!text || !ready || busy || sendingRef.current || savingRef.current) return;
     sendingRef.current = true;
     setBusy(true);
@@ -491,6 +492,16 @@ export default function AssistantScreen() {
               m.role === 'bot' ? (
                 <View key={m.id} style={styles.botBubble}>
                   <Text style={styles.bubbleText}>{m.text}</Text>
+                  {m.id === messages[messages.length - 1]?.id && !draft.trim() && !busy &&
+                    shouldOfferCalendarSave(messages, session.phase) ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => void send('네, 방금 말씀하신 일정을 캘린더에 저장하고 싶어요.')}
+                      style={({ pressed }) => [styles.confirmBtn, styles.saveOffer, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.confirmText}>캘린더에 저장하기</Text>
+                    </Pressable>
+                  ) : null}
                   {m.timelineDay && schedulesReady ? (
                     <AssistantTimelineCard
                       dayISO={m.timelineDay}
@@ -1159,6 +1170,7 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     paddingVertical: 10,
   },
+  saveOffer: { marginTop: 12, paddingHorizontal: 16 },
   confirmBtnGrow: {
     alignItems: 'center',
     backgroundColor: colors.accentBlue,

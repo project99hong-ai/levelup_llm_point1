@@ -28,6 +28,18 @@ export type AssistantChat = {
 
 export type AssistantChats = { activeId: string | null; chats: AssistantChat[] };
 
+/** Offer a reply only to the latest unanswered calendar-save question. */
+export function shouldOfferCalendarSave(messages: ChatMessage[], phase: DraftSession['phase']): boolean {
+  const last = messages.at(-1);
+  if (phase !== 'idle' || last?.role !== 'bot' || last.confirmed) return false;
+  return last.text.split(/(?<=[?!。])|\n/).some((part) =>
+    /[?？]/.test(part) &&
+    /(캘린더|일정|출발|연수|여행|약속|행사)/.test(part) &&
+    /(저장|추가|등록|기록)(?:해\s*둘|해\s*드릴|하|할|해볼|해\s*볼|해도)/.test(part) &&
+    !/(저장|추가|등록|기록)하지\s*않/.test(part),
+  );
+}
+
 export function planProgress(
   confirmed: NonNullable<ChatMessage['confirmed']>,
   items: Pick<ScheduleItem, 'id' | 'status'>[],

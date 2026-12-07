@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChat, parseStoredChats, planProgress, updateChat } from './assistantChats.ts';
+import * as assistantChats from './assistantChats.ts';
+
+test('calendar save prompt offers a reply only for an unanswered invitation', () => {
+  const offer = (assistantChats as Record<string, unknown>).shouldOfferCalendarSave as
+    (messages: unknown[], phase: string) => boolean;
+  assert.equal(typeof offer, 'function');
+  const bot = (text: string) => ({ id: 'b', role: 'bot', text, sensitive: false });
+  assert.equal(offer([bot('1월 5일 CES 출발도 캘린더에 저장해 둘까요?')], 'idle'), true);
+  assert.equal(offer([bot('CES 연수 출발도 일정에 추가할까요?')], 'idle'), true);
+  assert.equal(offer([bot('초안 카드에서 확인 후 확정하면 캘린더에 추가돼요.')], 'idle'), false);
+  assert.equal(offer([bot('영어 공부 시간을 알려 주실까요?')], 'idle'), false);
+  assert.equal(offer([bot('캘린더에 저장해 둘까요?'), { id: 'u', role: 'user', text: '네', sensitive: false }], 'idle'), false);
+  assert.equal(offer([bot('캘린더에 저장해 둘까요?')], 'confirm'), false);
+});
 
 test('new conversations keep messages and draft sessions separate', () => {
   const first = createChat('first', '2026-12-07T01:00:00.000Z');
