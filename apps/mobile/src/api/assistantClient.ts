@@ -30,6 +30,7 @@ export type AssistantChatResult =
       ok: true;
       text: string;
       proposal?: AssistantProposal;
+      proposals?: AssistantProposal[];
       navigate?: AssistantNavigate;
       source: 'llm' | 'rules';
     }
@@ -133,10 +134,19 @@ export async function requestAssistantChat(
     return { ok: false, reason: 'invalid_response', status: res.status };
   }
 
+  let proposals: AssistantProposal[] | undefined;
+  if (Array.isArray(record.proposals)) {
+    proposals = record.proposals.map(parseProposal).filter((item): item is AssistantProposal => Boolean(item));
+    if (proposals.length !== record.proposals.length || proposals.length < 2) {
+      return { ok: false, reason: 'invalid_response', status: res.status };
+    }
+  }
+
   return {
     ok: true,
     text: record.text,
     proposal: parseProposal(record.proposal),
+    proposals,
     navigate: parseNavigate(record.navigate),
     source: record.source === 'rules' ? 'rules' : 'llm',
   };

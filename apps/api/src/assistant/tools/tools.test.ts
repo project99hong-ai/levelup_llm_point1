@@ -171,6 +171,15 @@ test('findFreeSlots classifies 30m micro vs 90m+ deep slots and respects Asia/Se
   });
 });
 
+test('find_free_slots excludes past time on the current day', async () => {
+  const ctx = makeContext({ nowISO: '2026-12-07T05:30:00.000Z' });
+  const result = await executeToolCall({
+    callId: 'free-today', name: 'find_free_slots', argumentsJson: '{}',
+  }, ctx);
+  const output = JSON.parse(result.outputJson) as { slots: { startsAt: string }[] };
+  assert.equal(output.slots[0]?.startsAt, ctx.nowISO);
+});
+
 test('computeScheduleOverview detects overpacked day, missed items, and prep candidates without transit guesses', () => {
   const schedules: AssistantScheduleItem[] = [
     // Chain of 3 blocks with 10m gaps => 60 + 60 + 60 = 180 consecutive busy minutes
@@ -673,9 +682,9 @@ test('memoryStore normalizes corrupted JSON and PrismaAssistantMemoryStore falls
   }
 });
 
-test('registry exports 8 clean JSON schemas, handles hint_plan_session, conflicts, and errors', async () => {
+test('registry exports 9 clean JSON schemas, handles hint_plan_session, conflicts, and errors', async () => {
   const specs = getToolSpecs();
-  assert.equal(specs.length, 8);
+  assert.equal(specs.length, 9);
   assert.deepEqual(
     specs.map((s) => s.name),
     [
@@ -685,6 +694,7 @@ test('registry exports 8 clean JSON schemas, handles hint_plan_session, conflict
       'get_user_habits_and_reviews',
       'evaluate_goal_pace',
       'propose_add_event',
+      'propose_add_events',
       'hint_plan_session',
       'manage_assistant_memory',
     ],

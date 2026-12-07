@@ -1,5 +1,6 @@
 import { router } from 'expo-router';
-import { useMemo, useRef, useState, type ComponentRef } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useEffect, useMemo, useRef, useState, type ComponentRef, type SetStateAction } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -19,7 +20,17 @@ import { AppIcon, SparkleIcon } from '@/src/components/AppIcon';
 import { ScreenBackdrop } from '@/src/components/ScreenBackdrop';
 import { SoftCard } from '@/src/components/SoftCard';
 import { parseAssistantIntent } from '@/src/domain/assistantIntent';
-import { buildAssistantReply, type AssistantNavigate } from '@/src/domain/assistantReply';
+import {
+  createChat,
+  parseStoredChats,
+  planProgress,
+  updateChat,
+  type AssistantChat,
+  type AssistantChats,
+  type ChatMessage,
+  type DraftSession,
+} from '@/src/domain/assistantChats';
+import { buildAssistantReply } from '@/src/domain/assistantReply';
 import { LIFE_THEMES, themeLabel, type LifeTheme } from '@/src/domain/lifeTheme';
 import type { ScheduleItem } from '@/src/domain/schedule';
 import { findConflicts, summarizeConflicts } from '@/src/domain/scheduleConflict';
@@ -30,7 +41,6 @@ import {
   parseScheduleUtterance,
   shouldStartDraftSession,
   slotsToCreateInput,
-  type InterviewQuestion,
   type ScheduleDraftSlots,
 } from '@/src/domain/scheduleDraft';
 import { usePrivacy } from '@/src/state/PrivacyContext';
@@ -39,23 +49,7 @@ import { useSchedule } from '@/src/state/ScheduleContext';
 import { colors, radii, shadows } from '@/src/theme/tokens';
 import { useVoiceInput } from '@/src/voice/useVoiceInput';
 
-type ChatMessage = {
-  id: string;
-  role: 'bot' | 'user';
-  text: string;
-  sensitive: boolean;
-  navigate?: AssistantNavigate;
-};
-
-type DraftSession =
-  | { phase: 'idle' }
-  | { phase: 'interview'; slots: ScheduleDraftSlots; current: InterviewQuestion }
-  | {
-      phase: 'confirm';
-      slots: ScheduleDraftSlots;
-      travelHint: string | null;
-      editing: boolean;
-    };
+const CHAT_STORAGE_KEY = 'levelup.assistant.chats.v1';
 
 function localDayISO(d = new Date()): string {
   const y = d.getFullYear();
@@ -90,7 +84,8 @@ function nowStamp(d = new Date()): string {
   const h = d.getHours();
   const period = h < 12 ? '오전' : '오후';
   const h12 = h % 12 === 0 ? 12 : h % 12;
-  return `오늘, ${period} ${h12}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const day = localDayISO(d) === localDayISO() ? '오늘' : `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  return `${day}, ${period} ${h12}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 function confirmIntro(): string {
@@ -105,18 +100,99 @@ async function assistantFetch(path: string, init?: RequestInit): Promise<Respons
 }
 
 export default function AssistantScreen() {
-  const { items, add } = useSchedule();
+  const { items, add, addMany } = useSchedule();
   const { state: reviewState } = useReview();
   const { sensitiveEnabled, places } = usePrivacy();
-  const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
-  const [session, setSession] = useState<DraftSession>({ phase: 'idle' });
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatState, setChatState] = useState<AssistantChats>({ activeId: null, chats: [] });
+  const [ready, setReady] = useState(false);
+  const [storageError, setStorageError] = useState(false);
+  const [currentTime, setCurrentTime] = useState(() => Date.now());
+  const [showChats, setShowChats] = useState(false);
+  const saveChain = useRef<Promise<void>>(Promise.resolve());
+  const activeChat = chatState.chats.find((chat) => chat.id === chatState.activeId);
+  const draft = activeChat?.draft ?? '';
+  const session: DraftSession = activeChat?.session ?? { phase: 'idle' };
+  const messages = activeChat?.messages ?? [];
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const sendingRef = useRef(false);
   const savingRef = useRef(false);
-  const [openedAt] = useState(() => nowStamp());
   const voice = useVoiceInput();
+
+  useEffect(() => {
+    const timer = setInterval(() => setCurrentTime(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    AsyncStorage.getItem(CHAT_STORAGE_KEY).then((raw) => {
+      if (!mounted) return;
+      const stored = parseStoredChats(raw);
+      if (stored.chats.length === 0) {
+        const chat = createChat(newId(), new Date().toISOString());
+        setChatState({ activeId: chat.id, chats: [chat] });
+      } else {
+        setChatState(stored);
+      }
+      setReady(true);
+    }).catch(() => {
+      if (mounted) setStorageError(true);
+    });
+    return () => { mounted = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    const snapshot = JSON.stringify(chatState);
+    saveChain.current = saveChain.current
+      .catch(() => undefined)
+      .then(() => AsyncStorage.setItem(CHAT_STORAGE_KEY, snapshot))
+      .then(() => setStorageError(false))
+      .catch(() => setStorageError(true));
+  }, [chatState, ready]);
+
+  function updateActiveChat(update: (chat: AssistantChat) => AssistantChat) {
+    setChatState((prev) => prev.activeId
+      ? { ...prev, chats: updateChat(prev.chats, prev.activeId, update) }
+      : prev);
+  }
+
+  function setDraft(value: string) {
+    updateActiveChat((chat) => ({ ...chat, draft: value }));
+  }
+
+  function setMessages(value: SetStateAction<ChatMessage[]>) {
+    updateActiveChat((chat) => ({
+      ...chat,
+      messages: typeof value === 'function' ? value(chat.messages) : value,
+    }));
+  }
+
+  function setSession(value: SetStateAction<DraftSession>) {
+    updateActiveChat((chat) => ({
+      ...chat,
+      session: typeof value === 'function' ? value(chat.session) : value,
+    }));
+  }
+
+  function startNewChat() {
+    if (busy || sendingRef.current || savingRef.current || !ready) return;
+    if (voice.listening) voice.stop();
+    const chat = createChat(newId(), new Date().toISOString());
+    setChatState((prev) => ({
+      activeId: chat.id,
+      chats: [...prev.chats.filter((item) => item.messages.length > 0 || item.draft.trim()), chat],
+    }));
+    setShowChats(false);
+  }
+
+  function openChat(id: string) {
+    if (busy || sendingRef.current || savingRef.current) return;
+    if (voice.listening) voice.stop();
+    setChatState((prev) => ({ ...prev, activeId: id }));
+    setShowChats(false);
+  }
 
   function toggleVoice() {
     if (voice.listening) {
@@ -140,7 +216,7 @@ export default function AssistantScreen() {
     [dayISO, items, reviewState.reviews],
   );
 
-  function pushBot(text: string, extra?: Pick<ChatMessage, 'navigate'>) {
+  function pushBot(text: string, extra?: Pick<ChatMessage, 'navigate' | 'confirmed'>) {
     setMessages((prev) => [
       ...prev,
       { id: newId(), role: 'bot', text, sensitive: sensitiveEnabled, ...extra },
@@ -191,7 +267,7 @@ export default function AssistantScreen() {
 
   async function send() {
     const text = draft.trim();
-    if (!text || busy || sendingRef.current || savingRef.current) return;
+    if (!text || !ready || busy || sendingRef.current || savingRef.current) return;
     sendingRef.current = true;
     setBusy(true);
     setDraft('');
@@ -214,7 +290,9 @@ export default function AssistantScreen() {
             .slice(-12)
             .map((message) => ({
               role: message.role === 'bot' ? 'assistant' : 'user',
-              content: message.text,
+              content: message.confirmed
+                ? `${message.text}\n사용자가 확정 버튼을 눌러 저장한 일정: ${message.confirmed.map((item) => `${item.title} (${item.startsAt} ~ ${item.endsAt})`).join(', ')}`
+                : message.text,
             })),
           context: {
             dayISO: localDayISO(now),
@@ -232,7 +310,9 @@ export default function AssistantScreen() {
       );
       if (remote.ok) {
         pushBot(remote.text, { navigate: remote.navigate });
-        if (remote.proposal) {
+        if (remote.proposals && remote.proposals.length > 1) {
+          setSession({ phase: 'plan', slotsList: remote.proposals.map(proposalToDraftSlots), editingIndex: null });
+        } else if (remote.proposal) {
           const slots = proposalToDraftSlots(remote.proposal);
           const confirm = buildConfirmDraft(slots, { sensitiveEnabled, homeLabel });
           setSession({ phase: 'confirm', ...confirm, editing: false });
@@ -274,11 +354,38 @@ export default function AssistantScreen() {
         notes: slots.notes ?? input.notes,
       });
       setSession({ phase: 'idle' });
-      pushBot(`추가했어요: ${input.title}`);
+      pushBot(`확정 완료 · ${input.title} 일정을 추가했어요.`, {
+        confirmed: [{ title: input.title, startsAt: input.startsAt, endsAt: input.endsAt }],
+      });
+    } catch {
+      pushBot('일정을 저장하지 못했어요. 다시 확인해 주세요.');
     } finally {
       savingRef.current = false;
       setBusy(false);
       requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
+    }
+  }
+
+  async function confirmPlan() {
+    if (session.phase !== 'plan' || busy || savingRef.current) return;
+    if (!session.slotsList.every(validDraft)) {
+      pushBot('날짜와 시간을 확인해 주세요. 예: 2026-12-07, 15:30');
+      return;
+    }
+    savingRef.current = true;
+    setBusy(true);
+    try {
+      const inputs = session.slotsList.map(slotsToCreateInput);
+      const created = await addMany(inputs);
+      setSession({ phase: 'idle' });
+      pushBot(`확정 완료 · ${inputs.length}개 일정을 추가했어요.`, {
+        confirmed: created.map(({ id, title, startsAt, endsAt }) => ({ id, title, startsAt, endsAt })),
+      });
+    } catch {
+      pushBot('일정을 저장하지 못했어요. 다시 확인해 주세요.');
+    } finally {
+      savingRef.current = false;
+      setBusy(false);
     }
   }
 
@@ -295,16 +402,51 @@ export default function AssistantScreen() {
               <SparkleIcon color={colors.accentBlue} size={20} />
             </View>
             <Text style={styles.title}>AI 비서</Text>
-            <View style={styles.headerSpacer} />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={showChats ? '대화로 돌아가기' : '대화 목록'}
+              disabled={busy || !ready}
+              onPress={() => setShowChats((value) => !value)}
+              style={styles.headerAction}
+            >
+              <Text style={styles.headerActionText}>{showChats ? '닫기' : '대화 목록'}</Text>
+            </Pressable>
           </View>
 
+          {storageError ? (
+            <Text accessibilityRole="alert" style={styles.storageError}>
+              {ready ? '대화를 저장하지 못했어요. 기기 저장 공간을 확인해 주세요.' : '대화 기록을 불러오지 못했어요. 앱을 다시 열어 주세요.'}
+            </Text>
+          ) : null}
+          {showChats ? (
+            <ScrollView contentContainerStyle={styles.chatList}>
+              <Pressable accessibilityRole="button" onPress={startNewChat} style={styles.newChatButton}>
+                <Text style={styles.newChatText}>＋ 새 대화</Text>
+              </Pressable>
+              {[...chatState.chats].reverse().map((chat) => (
+                <Pressable
+                  key={chat.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: chat.id === chatState.activeId }}
+                  onPress={() => openChat(chat.id)}
+                  style={styles.chatListItem}
+                >
+                  <Text numberOfLines={1} style={styles.chatListTitle}>
+                    {chat.messages.find((message) => message.role === 'user')?.text || '새 대화'}
+                  </Text>
+                  <Text style={styles.chatListDate}>{new Date(chat.createdAt).toLocaleDateString()}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          ) : (
+          <>
           <ScrollView
             ref={scrollRef}
             contentContainerStyle={styles.thread}
             showsVerticalScrollIndicator={false}
             onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
           >
-            <Text style={styles.stamp}>{openedAt}</Text>
+            <Text style={styles.stamp}>{activeChat ? nowStamp(new Date(activeChat.createdAt)) : ''}</Text>
             <View style={styles.botBubble}>
               <Text style={styles.bubbleText}>
                 안녕하세요! 무엇을 할까요? 일정에서 가장 좋은 시간을 찾아 드릴게요.
@@ -314,6 +456,31 @@ export default function AssistantScreen() {
               m.role === 'bot' ? (
                 <View key={m.id} style={styles.botBubble}>
                   <Text style={styles.bubbleText}>{m.text}</Text>
+                  {m.confirmed ? (
+                    <View style={styles.savedBadge}>
+                      <Text style={styles.savedBadgeText}>✓ 일정 확정됨</Text>
+                      <Pressable accessibilityRole="button" onPress={() => router.push('/calendar')}>
+                        <Text style={styles.savedLink}>캘린더에서 보기</Text>
+                      </Pressable>
+                      {planProgress(m.confirmed, items, currentTime) ? (
+                        <>
+                          <Text style={styles.bubbleText}>
+                            {planProgress(m.confirmed, items, currentTime)?.completed} / {m.confirmed.length}회 완료했어요.
+                            {planProgress(m.confirmed, items, currentTime)?.missing ? ' 일부 일정은 찾을 수 없어요.' : ''} 함께 돌아볼까요?
+                          </Text>
+                          <Pressable accessibilityRole="button" onPress={() => {
+                            const results = m.confirmed!.map((entry) => {
+                              const item = items.find((candidate) => candidate.id === entry.id);
+                              return `${entry.title} ${entry.startsAt}: ${item?.status ?? '일정을 찾을 수 없음'}`;
+                            }).join(', ');
+                            setDraft(`이번 계획의 진행 상황을 살펴보고 다음 계획을 조정해줘. ${results}`);
+                          }}>
+                            <Text style={styles.savedLink}>진행 상황 점검하기</Text>
+                          </Pressable>
+                        </>
+                      ) : null}
+                    </View>
+                  ) : null}
                   {m.navigate ? (
                     <Pressable
                       accessibilityRole="button"
@@ -348,6 +515,40 @@ export default function AssistantScreen() {
                 slots={session.slots}
                 travelHint={sensitiveEnabled ? session.travelHint : null}
               />
+            ) : null}
+            {session.phase === 'plan' ? (
+              <SoftCard style={[styles.botBubble, styles.confirmCard]}>
+                <Text style={styles.cardEyebrow}>{session.slotsList.length}개 일정 초안</Text>
+                {session.slotsList.map((slots, index) => (
+                  <View key={index} style={styles.planItem}>
+                    <Text style={styles.bubbleText}>{slots.dayISO} · {slots.startHM}–{slots.endHM}  {slots.title}</Text>
+                    {draftPlanConflictNote(items, session.slotsList, index) ? (
+                      <Text style={styles.conflictNote}>{draftPlanConflictNote(items, session.slotsList, index)}</Text>
+                    ) : null}
+                    {session.editingIndex === index ? (
+                      <View style={styles.editBlock}>
+                        {(['title', 'dayISO', 'startHM', 'endHM'] as const).map((field) => (
+                          <Field key={field} label={{ title: '제목', dayISO: '날짜 (YYYY-MM-DD)', startHM: '시작', endHM: '종료' }[field]}
+                            value={slots[field] ?? ''}
+                            onChangeText={(value) => setSession((prev) => prev.phase !== 'plan' ? prev : {
+                              ...prev,
+                              slotsList: prev.slotsList.map((entry, i) => i === index ? { ...entry, [field]: value } : entry),
+                            })}
+                          />
+                        ))}
+                      </View>
+                    ) : null}
+                    <Pressable accessibilityRole="button" onPress={() => setSession((prev) => prev.phase !== 'plan' ? prev : {
+                      ...prev, editingIndex: prev.editingIndex === index ? null : index,
+                    })}>
+                      <Text style={styles.savedLink}>{session.editingIndex === index ? '완료' : '수정'}</Text>
+                    </Pressable>
+                  </View>
+                ))}
+                <Pressable accessibilityRole="button" disabled={busy} onPress={() => void confirmPlan()} style={styles.confirmBtn}>
+                  <Text style={styles.confirmText}>{session.slotsList.length}개 일정 확정</Text>
+                </Pressable>
+              </SoftCard>
             ) : null}
             {busy ? (
               <View style={styles.analyzingRow}>
@@ -395,6 +596,8 @@ export default function AssistantScreen() {
               </View>
             </Pressable>
           </View>
+          </>
+          )}
         </View>
       </KeyboardAvoidingView>
     </ScreenBackdrop>
@@ -402,9 +605,35 @@ export default function AssistantScreen() {
 }
 
 function draftConflictNote(items: ScheduleItem[], slots: ScheduleDraftSlots): string | null {
-  if (!slots.startHM) return null;
+  if (!slots.startHM || !validDraft(slots)) return null;
   const conflicts = findConflicts(items, slotsToCreateInput(slots));
   return conflicts.length > 0 ? `주의: ${summarizeConflicts(conflicts)}` : null;
+}
+
+function draftPlanConflictNote(items: ScheduleItem[], slotsList: ScheduleDraftSlots[], index: number): string | null {
+  const target = slotsList[index];
+  if (!validDraft(target)) return null;
+  const otherDrafts: ScheduleItem[] = slotsList.flatMap((slots, draftIndex) => {
+    if (draftIndex === index || !validDraft(slots)) return [];
+    const input = slotsToCreateInput(slots);
+    return [{
+      ...input,
+      id: `draft-${draftIndex}`,
+      category: slots.theme,
+      status: 'pending' as const,
+      completedAt: null,
+    }];
+  });
+  return draftConflictNote([...items, ...otherDrafts], target);
+}
+
+function validDraft(slots: ScheduleDraftSlots): boolean {
+  if (!slots.title.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(slots.dayISO)) return false;
+  const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  if (!slots.startHM || !slots.endHM || !clock.test(slots.startHM) || !clock.test(slots.endHM)) return false;
+  const [year, month, day] = slots.dayISO.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
 }
 
 function ConfirmDraftCard({
@@ -561,9 +790,56 @@ const styles = StyleSheet.create({
     width: 42,
     ...shadows.soft,
   },
-  headerSpacer: {
-    width: 42,
+  headerAction: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: radii.pill,
+    backgroundColor: colors.card,
   },
+  headerActionText: {
+    color: colors.accentBlue,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  chatList: {
+    gap: 10,
+    paddingBottom: 16,
+  },
+  newChatButton: {
+    backgroundColor: colors.accentBlue,
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  newChatText: {
+    color: colors.card,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  chatListItem: {
+    backgroundColor: colors.card,
+    borderRadius: 18,
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  chatListTitle: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  chatListDate: {
+    color: colors.textMuted,
+    fontSize: 12,
+  },
+  storageError: {
+    color: colors.danger,
+    fontSize: 13,
+  },
+  savedBadge: { gap: 8, backgroundColor: colors.background, borderRadius: 14, padding: 12 },
+  savedBadgeText: { color: colors.accentBlue, fontSize: 14, fontWeight: '700' },
+  savedLink: { color: colors.accentBlue, fontSize: 13, fontWeight: '700' },
+  planItem: { gap: 7, paddingVertical: 8 },
   title: {
     color: colors.text,
     fontSize: 17,

@@ -62,6 +62,19 @@ test('requestAssistantChat maps 501 to not_configured', async () => {
   assert.deepEqual(result, { ok: false, reason: 'not_configured', status: 501 });
 });
 
+test('requestAssistantChat preserves all proposals in a multi-day plan', async () => {
+  const proposals = Array.from({ length: 5 }, (_, index) => ({
+    title: '영어 연습', startsAt: `2026-12-${String(7 + index).padStart(2, '0')}T06:00:00.000Z`,
+    endsAt: `2026-12-${String(7 + index).padStart(2, '0')}T06:30:00.000Z`,
+    category: 'mind', kind: 'event',
+  }));
+  const result = await requestAssistantChat(basePayload, async () =>
+    new Response(JSON.stringify({ text: '5일 계획이에요.', proposals, proposal: proposals[0] }), { status: 200 }),
+  );
+  assert.equal(result.ok, true);
+  if (result.ok) assert.equal(result.proposals?.length, 5);
+});
+
 test('requestAssistantChat handles 502, 504, and network errors without throwing', async () => {
   const badGateway = await requestAssistantChat(basePayload, async () => {
     return new Response(JSON.stringify({ error: 'assistant_provider_error' }), { status: 502 });

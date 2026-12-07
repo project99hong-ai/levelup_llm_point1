@@ -286,6 +286,7 @@ export function findFreeSlots(
     minDurationMinutes?: number;
     dayStartHour?: number;
     dayEndHour?: number;
+    nowISO?: string;
   },
 ): FreeSlot[] {
   const tz = safeTimeZone(opts.timezone);
@@ -293,8 +294,11 @@ export function findFreeSlots(
   const dayStartHour = opts.dayStartHour ?? 8;
   const dayEndHour = opts.dayEndHour ?? 22;
 
-  const windowStartMs = Date.parse(zonedLocalToISO(opts.dayISO, dayStartHour, 0, tz));
+  let windowStartMs = Date.parse(zonedLocalToISO(opts.dayISO, dayStartHour, 0, tz));
   const windowEndMs = Date.parse(zonedLocalToISO(opts.dayISO, dayEndHour, 0, tz));
+  if (opts.nowISO && dayISOInZone(opts.nowISO, tz) === opts.dayISO) {
+    windowStartMs = Math.max(windowStartMs, Math.ceil(Date.parse(opts.nowISO) / 60_000) * 60_000);
+  }
   if (!Number.isFinite(windowStartMs) || !Number.isFinite(windowEndMs) || windowEndMs <= windowStartMs) {
     return [];
   }

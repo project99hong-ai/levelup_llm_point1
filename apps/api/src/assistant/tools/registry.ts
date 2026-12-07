@@ -153,6 +153,14 @@ const hintPlanSessionSchema = z.object({
   reason: z.string().trim().min(1).describe('계획 화면 이동을 안내하는 이유.'),
 });
 
+const proposeAddEventsSchema = z.object({
+  events: z.array(proposeAddEventSchema.extend({
+    dayISO: z.string().regex(DAY_ISO_RE),
+    durationMinutes: z.number().int().min(5).max(720),
+  })).min(2).max(14)
+    .describe('확인할 여러 날짜의 일정. 각 일정에 날짜와 소요 시간을 명시하세요.'),
+});
+
 const manageAssistantMemorySchema = z.object({
   action: z
     .enum([
@@ -237,6 +245,7 @@ const TOOLS = [
         minDurationMinutes,
         dayStartHour,
         dayEndHour,
+        nowISO: ctx.nowISO,
       });
       return {
         dayISO,
@@ -329,6 +338,38 @@ const TOOLS = [
         conflicts,
         reason: args.reason,
       };
+    },
+  }),
+  defineTool({
+    name: 'propose_add_events',
+    description: '여러 날짜의 일정 초안을 함께 만들고 각각 충돌을 확인합니다. 실제로 저장하지 않습니다.',
+    schema: proposeAddEventsSchema,
+    execute: async (args, ctx) => {
+      const proposals: AssistantProposal[] = [];
+      const conflicts: string[] = [];
+      const previous = { ...ctx.turnState };
+      try {
+        for (const [index, event] of args.events.entries()) {
+          const result = await executeToolCall({
+            callId: `batch-${index}`,
+            name: 'propose_add_event',
+            argumentsJson: JSON.stringify(event),
+          }, { ...ctx, schedules: [...ctx.schedules, ...proposals.map((proposal, index) => ({
+            ...proposal, id: `draft-${index}`, status: 'pending' as const, completedAt: null,
+          }))] });
+          if (result.isError) throw new Error('일정 초안을 만들지 못했어요.');
+          const output = JSON.parse(result.outputJson) as { proposal: AssistantProposal; conflictWarning: string | null };
+          proposals.push(output.proposal);
+          if (output.conflictWarning) conflicts.push(output.conflictWarning);
+        }
+        ctx.turnState.proposals = proposals;
+        ctx.turnState.latestProposal = proposals[0];
+        ctx.turnState.latestConflictWarning = conflicts.length ? conflicts.join(' / ') : null;
+        return { proposals, conflictWarning: ctx.turnState.latestConflictWarning };
+      } catch (error) {
+        Object.assign(ctx.turnState, previous);
+        throw error;
+      }
     },
   }),
   defineTool({

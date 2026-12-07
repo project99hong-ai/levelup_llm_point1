@@ -18,7 +18,7 @@ type ScheduleContextValue = {
   dayISO: string;
   setDayISO: (day: string) => void;
   add: (input: CreateScheduleInput) => Promise<void>;
-  addMany: (inputs: CreateScheduleInput[]) => Promise<void>;
+  addMany: (inputs: CreateScheduleInput[]) => Promise<ScheduleItem[]>;
   toggle: (id: string) => Promise<ScheduleItem | undefined>;
   update: (id: string, patch: SchedulePatch) => Promise<void>;
   remove: (id: string) => Promise<void>;
@@ -102,8 +102,10 @@ export function ScheduleProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const persistFrom = useCallback(async (updater: (prev: ScheduleItem[]) => ScheduleItem[]) => {
+    let previous: ScheduleItem[] = [];
     const next = await new Promise<ScheduleItem[]>((resolve) => {
       setItems((prev) => {
+        previous = prev;
         const updated = updater(prev);
         resolve(updated);
         return updated;
@@ -114,7 +116,11 @@ export function ScheduleProvider({ children }: { children: ReactNode }) {
       saved = false;
     });
     await saveChain.current;
-    if (saved) scheduleSyncDebounced();
+    if (!saved) {
+      setItems((current) => current === next ? previous : current);
+      throw new Error('일정을 저장하지 못했어요.');
+    }
+    scheduleSyncDebounced();
     void rescheduleUpcomingReminders(next);
     return next;
   }, []);
@@ -129,9 +135,10 @@ export function ScheduleProvider({ children }: { children: ReactNode }) {
 
   const addMany = useCallback(
     async (inputs: CreateScheduleInput[]) => {
-      if (inputs.length === 0) return;
+      if (inputs.length === 0) return [];
       const created = inputs.map((input) => createScheduleItem(input));
       await persistFrom((prev) => [...prev, ...created]);
+      return created;
     },
     [persistFrom],
   );

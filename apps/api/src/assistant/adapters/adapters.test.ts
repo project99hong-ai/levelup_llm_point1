@@ -508,6 +508,10 @@ test('buildSystemPrompt formats live context, memory, and coaching guidelines', 
   assert.match(prompt, /manage_assistant_memory/);
   assert.match(prompt, /\[출력 형식 및 분량 규칙\]/);
   assert.match(prompt, /250자/);
+  assert.match(prompt, /안녕하세요! 저는 일정과 일상을 함께 챙기는 플래너 코치예요\./);
+  assert.match(prompt, /📅 일정/);
+  assert.match(prompt, /⏰ 빈 시간/);
+  assert.match(prompt, /🌱 목표/);
   assert.match(prompt, /11시 운동.*몇 시까지/);
   assert.match(prompt, /초안 카드.*확정/);
   assert.match(prompt, /isOverpacked: true/);

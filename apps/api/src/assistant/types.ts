@@ -106,6 +106,7 @@ export interface AssistantMemoryStore {
 
 export type AssistantTurnState = {
   latestProposal: AssistantProposal | null;
+  proposals?: AssistantProposal[];
   latestConflictWarning: string | null;
   latestNavigate: AssistantNavigate | null;
 };
@@ -133,6 +134,7 @@ export type AssistantChatMeta = {
 export type AssistantChatResponse = {
   text: string;
   proposal: AssistantProposal | null;
+  proposals?: AssistantProposal[];
   navigate: AssistantNavigate | null;
   source: 'llm' | 'rules';
   meta: AssistantChatMeta;

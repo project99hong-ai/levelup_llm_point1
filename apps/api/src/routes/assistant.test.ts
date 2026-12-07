@@ -250,6 +250,33 @@ test('POST /v1/assistant/chat returns proposal with UTC startsAt and appends con
   assert.equal(schedules.length, 1);
 });
 
+test('POST /v1/assistant/chat returns every event in a five-day proposal', async () => {
+  const token = await signUserToken('user-five-day-plan');
+  const adapter = makeAdapter(async ({ executeTools }) => {
+    const [result] = await executeTools([{
+      callId: 'plan', name: 'propose_add_events',
+      argumentsJson: JSON.stringify({
+        events: Array.from({ length: 5 }, (_, index) => ({
+          title: '영어 회화', dayISO: `2026-12-${String(7 + index).padStart(2, '0')}`,
+          startHour: 15, durationMinutes: 30, reason: '영어 연습',
+        })),
+      }),
+    }]);
+    assert.equal(result?.isError, undefined);
+    return { text: '5일 연습 계획이에요.', provider: 'openai', model: 'test', stepsUsed: 2, toolCallsExecuted: ['propose_add_events'] };
+  });
+  const app = createApp({ assistantDeps: { resolveAdapter: () => adapter } });
+  const response = await app.request('/v1/assistant/chat', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ message: '5일 계획 만들어줘', context: { dayISO: '2026-12-07', timezone: 'Asia/Seoul', schedules: [], reviews: [] } }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json() as { proposal: unknown; proposals: { startsAt: string }[] };
+  assert.equal(body.proposals.length, 5);
+  assert.equal(new Set(body.proposals.map((item) => item.startsAt)).size, 5);
+});
+
 test('POST /v1/assistant/chat exposes saved places and schedule details only with sensitive personalization enabled', async () => {
   const token = await signUserToken('user-sensitive');
   const adapter = makeAdapter(async ({ systemPrompt, executeTools }) => {

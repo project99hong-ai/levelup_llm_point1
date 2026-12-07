@@ -229,6 +229,7 @@ export async function runAssistantChat(
     return {
       text: finalText,
       proposal: turnState.latestProposal,
+      ...(turnState.proposals ? { proposals: turnState.proposals } : {}),
       navigate: turnState.latestNavigate,
       source: 'llm',
       meta: {
