@@ -7,6 +7,7 @@ import {
   OpenAIResponsesAdapter,
   createLLMAdapter,
   resolveLLMAdapterFromEnv,
+  resolveOpenAIFallbackFromEnv,
   resolveLLMConfig,
   type AnthropicMessagesClientLike,
   type OpenAIResponsesClientLike,
@@ -515,4 +516,17 @@ test('buildSystemPrompt formats live context, memory, and coaching guidelines', 
   assert.match(prompt, /11시 운동.*몇 시까지/);
   assert.match(prompt, /초안 카드.*확정/);
   assert.match(prompt, /isOverpacked: true/);
+});
+
+test('OpenAI fallback uses its own key and model independently of Claude overrides', () => {
+  const fallback = resolveOpenAIFallbackFromEnv({
+    ASSISTANT_LLM_PROVIDER: 'anthropic',
+    ASSISTANT_LLM_MODEL: 'claude-custom',
+    ASSISTANT_LLM_BASE_URL: 'https://anthropic.example',
+    ANTHROPIC_API_KEY: 'anthropic-test',
+    OPENAI_API_KEY: 'openai-test',
+  });
+  assert.equal(fallback?.provider, 'openai');
+  assert.equal(fallback?.model, 'gpt-5.6-terra');
+  assert.equal(resolveOpenAIFallbackFromEnv({ ASSISTANT_LLM_API_KEY: 'shared-anthropic-key' }), null);
 });

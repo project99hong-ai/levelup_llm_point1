@@ -497,6 +497,136 @@ test('POST /v1/assistant/chat maps timeout to 504 and provider failure to 502', 
   assert.deepEqual(await failRes.json(), { error: 'assistant_provider_error' });
 });
 
+test('Claude failure retries with OpenAI and discards failed-attempt memory changes', async () => {
+  const token = await signUserToken('user-fallback');
+  const memoryStore = new InMemoryAssistantMemoryStore();
+  let fallbackCalls = 0;
+  const primary = makeAdapter(async ({ executeTools }) => {
+    await executeTools([{
+      callId: 'failed-write', name: 'manage_assistant_memory',
+      argumentsJson: JSON.stringify({ action: 'record_dismissal', dismissalNote: '실패한 시도' }),
+    }]);
+    throw new Error('provider unavailable');
+  }, 'anthropic', 'claude-sonnet-5-5');
+  const fallback = makeAdapter(async ({ executeTools }) => {
+    fallbackCalls += 1;
+    await executeTools([{
+      callId: 'successful-write', name: 'manage_assistant_memory',
+      argumentsJson: JSON.stringify({ action: 'record_dismissal', dismissalNote: '성공한 시도' }),
+    }]);
+    return { text: '기록했어요.', provider: 'openai', model: 'gpt-5.6-terra', stepsUsed: 2, toolCallsExecuted: ['manage_assistant_memory'] };
+  }, 'openai', 'gpt-5.6-terra');
+  const app = createApp({ assistantDeps: {
+    resolveAdapter: () => primary, resolveFallbackAdapter: () => fallback, memoryStore,
+  } });
+  const response = await app.request('/v1/assistant/chat', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ message: '추천하지 말아줘', context: { schedules: [], reviews: [] } }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json() as { meta: { provider: string; model: string } };
+  assert.equal(body.meta.provider, 'openai');
+  assert.equal(body.meta.model, 'gpt-5.6-terra');
+  assert.equal(fallbackCalls, 1);
+  assert.deepEqual((await memoryStore.get('user-fallback')).memory.recentDismissals, ['성공한 시도']);
+});
+
+test('fallback is not called when Claude succeeds', async () => {
+  const token = await signUserToken('user-primary-success');
+  let fallbackCalls = 0;
+  const app = createApp({ assistantDeps: {
+    resolveAdapter: () => makeAdapter(async () => ({ text: '안녕하세요.', provider: 'anthropic', model: 'claude-sonnet-5-5', stepsUsed: 1, toolCallsExecuted: [] }), 'anthropic'),
+    resolveFallbackAdapter: () => { fallbackCalls += 1; return null; },
+    memoryStore: new InMemoryAssistantMemoryStore(),
+  } });
+  const response = await app.request('/v1/assistant/chat', {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ message: '안녕', context: { schedules: [], reviews: [] } }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(fallbackCalls, 0);
+});
+
+test('OpenAI can respond when the primary Claude adapter is unavailable', async () => {
+  const token = await signUserToken('user-no-primary');
+  const fallback = makeAdapter(async () => ({
+    text: '안녕하세요.', provider: 'openai', model: 'gpt-5.6-terra', stepsUsed: 1, toolCallsExecuted: [],
+  }));
+  const app = createApp({ assistantDeps: {
+    resolveAdapter: () => null, resolveFallbackAdapter: () => fallback,
+    memoryStore: new InMemoryAssistantMemoryStore(),
+  } });
+  const response = await app.request('/v1/assistant/chat', {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ message: '안녕', context: { schedules: [], reviews: [] } }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json() as { meta: { provider: string } };
+  assert.equal(body.meta.provider, 'openai');
+});
+
+test('a timed-out Claude attempt falls back, with no stale proposal', async () => {
+  const token = await signUserToken('user-fallback-timeout');
+  const primary = makeAdapter(async ({ executeTools }) => {
+    await executeTools([{ callId: 'proposal', name: 'propose_add_event', argumentsJson: JSON.stringify({
+      title: '실패한 초안', dayISO: '2026-12-07', startHour: 13, durationMinutes: 30, reason: '테스트',
+    }) }]);
+    throw new AssistantTimeoutError(1);
+  }, 'anthropic');
+  const fallback = makeAdapter(async () => ({
+    text: '다시 확인했어요.', provider: 'openai', model: 'gpt-5.6-terra', stepsUsed: 1, toolCallsExecuted: [],
+  }));
+  const app = createApp({ assistantDeps: {
+    resolveAdapter: () => primary, resolveFallbackAdapter: () => fallback,
+    memoryStore: new InMemoryAssistantMemoryStore(),
+  } });
+  const response = await app.request('/v1/assistant/chat', {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ message: '안녕', context: { dayISO: '2026-12-07', schedules: [], reviews: [] } }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json() as { proposal: unknown; meta: { provider: string } };
+  assert.equal(body.proposal, null);
+  assert.equal(body.meta.provider, 'openai');
+});
+
+test('if both providers fail, the response remains an error for mobile rule fallback', async () => {
+  const token = await signUserToken('user-both-fail');
+  const fail = () => makeAdapter(async () => { throw new Error('provider unavailable'); }, 'anthropic');
+  const app = createApp({ assistantDeps: {
+    resolveAdapter: fail, resolveFallbackAdapter: fail, memoryStore: new InMemoryAssistantMemoryStore(),
+  } });
+  const response = await app.request('/v1/assistant/chat', {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ message: '안녕', context: { schedules: [], reviews: [] } }),
+  });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: 'assistant_provider_error' });
+});
+
+test('concurrent chats for the same user do not overwrite staged memory', async () => {
+  const token = await signUserToken('user-concurrent-fallback');
+  const memoryStore = new InMemoryAssistantMemoryStore();
+  const adapter = makeAdapter(async ({ conversation, executeTools }) => {
+    const note = conversation.at(-1)!.content;
+    await executeTools([{
+      callId: note, name: 'manage_assistant_memory',
+      argumentsJson: JSON.stringify({ action: 'record_dismissal', dismissalNote: note }),
+    }]);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return { text: '기록했어요.', provider: 'anthropic', model: 'claude-sonnet-5-5', stepsUsed: 2, toolCallsExecuted: [] };
+  }, 'anthropic');
+  const app = createApp({ assistantDeps: { resolveAdapter: () => adapter, memoryStore } });
+  const request = (message: string) => app.request('/v1/assistant/chat', {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ message, context: { schedules: [], reviews: [] } }),
+  });
+  const responses = await Promise.all([request('첫 번째'), request('두 번째')]);
+  assert.ok(responses.every((response) => response.status === 200));
+  assert.deepEqual((await memoryStore.get('user-concurrent-fallback')).memory.recentDismissals, ['첫 번째', '두 번째']);
+});
+
 test('GOLDEN_CASES dataset has >= 30 valid cases referencing registered tools', () => {
   assert.ok(GOLDEN_CASES.length >= 30);
   const ids = new Set<string>();

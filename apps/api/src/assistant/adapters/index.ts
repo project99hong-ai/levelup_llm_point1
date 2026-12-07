@@ -35,3 +35,18 @@ export function resolveLLMAdapterFromEnv(
   }
   return createLLMAdapter(config);
 }
+
+export function resolveOpenAIFallbackFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): LLMAdapter | null {
+  const apiKey = (env.OPENAI_API_KEY ?? '').trim();
+  if (!apiKey) return null;
+  const config = resolveLLMConfig({
+    ...env,
+    ASSISTANT_LLM_PROVIDER: 'openai',
+    ASSISTANT_LLM_API_KEY: '',
+    ASSISTANT_LLM_MODEL: (env.ASSISTANT_FALLBACK_OPENAI_MODEL ?? '').trim() || 'gpt-5.6-terra',
+    ASSISTANT_LLM_BASE_URL: '',
+  });
+  return config ? createLLMAdapter(config) : null;
+}

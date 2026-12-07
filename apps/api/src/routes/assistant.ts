@@ -1,8 +1,9 @@
 import type { Hono } from 'hono';
 import { z } from 'zod';
-import { resolveLLMAdapterFromEnv } from '../assistant/adapters/index.ts';
+import { resolveLLMAdapterFromEnv, resolveOpenAIFallbackFromEnv } from '../assistant/adapters/index.ts';
 import type { LLMAdapter } from '../assistant/adapters/types.ts';
 import { createDefaultMemoryStore } from '../assistant/memoryStore.ts';
+import { stageAssistantMemory } from '../assistant/stagedMemoryStore.ts';
 import {
   AssistantTimeoutError,
   runAssistantChat,
@@ -85,6 +86,7 @@ const chatBodySchema = z
 
 export type AssistantRouteDeps = {
   resolveAdapter?: () => LLMAdapter | null;
+  resolveFallbackAdapter?: () => LLMAdapter | null;
   memoryStore?: AssistantMemoryStore;
   userDataReader?: UserDataReader;
   maxSteps?: number;
@@ -97,6 +99,21 @@ export function registerAssistantRoutes(
 ) {
   const memoryStore = deps?.memoryStore ?? createDefaultMemoryStore();
   const resolveAdapter = deps?.resolveAdapter ?? (() => resolveLLMAdapterFromEnv());
+  const resolveFallback = deps?.resolveFallbackAdapter ??
+    (deps?.resolveAdapter ? () => null : () => resolveOpenAIFallbackFromEnv());
+  const pendingByUser = new Map<string, Promise<void>>();
+
+  async function withUserMemoryLock<T>(userId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = pendingByUser.get(userId) ?? Promise.resolve();
+    const result = previous.then(operation);
+    const pending = result.then(() => undefined, () => undefined);
+    pendingByUser.set(userId, pending);
+    try {
+      return await result;
+    } finally {
+      if (pendingByUser.get(userId) === pending) pendingByUser.delete(userId);
+    }
+  }
 
   api.post('/assistant/chat', async (c) => {
     const raw = await c.req.json().catch(() => null);
@@ -106,35 +123,58 @@ export function registerAssistantRoutes(
     }
 
     const adapter = resolveAdapter();
-    if (!adapter) {
+    const allowFallback = adapter?.provider === 'anthropic' ||
+      (!adapter && (deps?.resolveFallbackAdapter !== undefined || process.env.ASSISTANT_LLM_PROVIDER?.trim().toLowerCase() === 'anthropic'));
+    if (!adapter && !allowFallback) {
       return c.json({ error: 'assistant_llm_not_configured' }, 501);
     }
 
-    try {
-      const result = await runAssistantChat(
-        {
+    return withUserMemoryLock(c.get('userId'), async () => {
+      try {
+        const input = {
           userId: c.get('userId'),
           message: parsed.data.message,
           messages: parsed.data.messages,
           context: parsed.data.context,
-        },
-        {
-          adapter,
-          memoryStore,
+        };
+        const run = (candidate: LLMAdapter, attemptStore: AssistantMemoryStore) => runAssistantChat(input, {
+          adapter: candidate,
+          memoryStore: attemptStore,
           userDataReader: deps?.userDataReader,
           maxSteps: deps?.maxSteps,
           timeoutMs: deps?.timeoutMs,
-        },
-      );
-      return c.json(result, 200);
-    } catch (err) {
-      if (err instanceof AssistantTimeoutError) {
-        return c.json({ error: 'assistant_timeout' }, 504);
+        });
+        const staged = stageAssistantMemory(memoryStore);
+        let result;
+        if (adapter) {
+          try {
+            result = await run(adapter, allowFallback ? staged.store : memoryStore);
+          } catch (primaryError) {
+            const fallback = allowFallback ? resolveFallback() : null;
+            if (!fallback) throw primaryError;
+            console.warn('[assistant/chat] primary provider failed; trying fallback');
+            const fallbackStage = stageAssistantMemory(memoryStore);
+            result = await run(fallback, fallbackStage.store);
+            await fallbackStage.commit();
+            return c.json(result, 200);
+          }
+          if (allowFallback) await staged.commit();
+        } else {
+          const fallback = resolveFallback();
+          if (!fallback) return c.json({ error: 'assistant_llm_not_configured' }, 501);
+          result = await run(fallback, staged.store);
+          await staged.commit();
+        }
+        return c.json(result, 200);
+      } catch (err) {
+        if (err instanceof AssistantTimeoutError) {
+          return c.json({ error: 'assistant_timeout' }, 504);
+        }
+        const message = err instanceof Error ? err.message : 'unknown_error';
+        console.error('[assistant/chat] provider error:', message);
+        return c.json({ error: 'assistant_provider_error' }, 502);
       }
-      const message = err instanceof Error ? err.message : 'unknown_error';
-      console.error('[assistant/chat] provider error:', message);
-      return c.json({ error: 'assistant_provider_error' }, 502);
-    }
+    });
   });
 
   api.get('/assistant/memory', async (c) => {
@@ -143,7 +183,7 @@ export function registerAssistantRoutes(
   });
 
   api.delete('/assistant/memory', async (c) => {
-    await memoryStore.clear(c.get('userId'));
+    await withUserMemoryLock(c.get('userId'), () => memoryStore.clear(c.get('userId')));
     return c.json({ ok: true }, 200);
   });
 }

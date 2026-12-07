@@ -22,6 +22,8 @@
 
 OpenAI와 Anthropic 공식 SDK 어댑터를 모두 내장해 환경 변수만으로 즉시 전환할 수 있다.
 
+Anthropic 요청이 오류 또는 타임아웃으로 실패하면, `OPENAI_API_KEY`가 설정된 경우 OpenAI `gpt-5.6-terra`를 한 번 시도한다. 대체 모델은 `ASSISTANT_FALLBACK_OPENAI_MODEL`로 변경할 수 있으며, 응답 메타데이터에는 실제로 답변한 제공업체와 모델이 기록된다. 실패한 시도에서 만든 일정 초안과 메모리 변경은 반영하지 않는다. 두 모델이 모두 실패하면 모바일의 규칙 기반 비서가 응답한다. 각 모델에 별도의 요청 타임아웃이 적용된다.
+
 | 변수명 | 기본값 / 선택값 | 설명 |
 |---|---|---|
 | `ASSISTANT_LLM_PROVIDER` | `openai` \| `anthropic` | 사용할 LLM 프로바이더 선택 |
