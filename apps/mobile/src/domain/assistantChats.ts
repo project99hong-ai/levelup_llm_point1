@@ -8,6 +8,7 @@ export type ChatMessage = {
   text: string;
   sensitive: boolean;
   navigate?: AssistantNavigate;
+  timelineDay?: string;
   confirmed?: { id?: string; title: string; startsAt: string; endsAt: string }[];
 };
 

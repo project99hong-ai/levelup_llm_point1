@@ -28,6 +28,7 @@ export type AssistantRequestContext = {
   reviews?: AssistantDailyReview[];
   sensitiveEnabled?: boolean;
   savedPlaces?: AssistantSavedPlace[];
+  showTimeline?: boolean;
 };
 
 export type AssistantOrchestratorInput = {
@@ -163,6 +164,7 @@ export async function runAssistantChat(
     memory,
     sensitiveEnabled,
     savedPlaces: sensitiveEnabled ? input.context?.savedPlaces : undefined,
+    showTimeline: input.context?.showTimeline,
   });
 
   const turnState: AssistantTurnState = {

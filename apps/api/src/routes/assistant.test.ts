@@ -164,6 +164,21 @@ test('POST /v1/assistant/chat executes parallel tools and returns coaching text'
   assert.deepEqual(body.meta.toolsUsed, ['get_schedule_overview', 'get_theme_balance']);
 });
 
+test('timeline requests instruct the assistant to avoid repeating the schedule list', async () => {
+  const token = await signUserToken('user-timeline');
+  const adapter = makeAdapter(async ({ systemPrompt }) => {
+    assert.match(systemPrompt, /화면에 시간순 일정 카드가 표시/);
+    return { text: '오늘 일정을 정리했어요.', provider: 'openai', model: 'test', stepsUsed: 1, toolCallsExecuted: [] };
+  });
+  const app = createApp({ assistantDeps: { resolveAdapter: () => adapter } });
+  const response = await app.request('/v1/assistant/chat', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ message: '오늘 일정 알려줘', context: { showTimeline: true, schedules: [], reviews: [] } }),
+  });
+  assert.equal(response.status, 200);
+});
+
 test('POST /v1/assistant/chat returns proposal with UTC startsAt and appends conflictWarning without mutating schedules', async () => {
   const token = await signUserToken('user-proposal');
   const schedules = [

@@ -22,6 +22,7 @@ export type AssistantChatRequestPayload = {
     reviews: DailyReview[];
     sensitiveEnabled?: boolean;
     savedPlaces?: SavedPlace[];
+    showTimeline?: boolean;
   };
 };
 

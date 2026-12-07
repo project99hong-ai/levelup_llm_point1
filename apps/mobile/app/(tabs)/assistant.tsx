@@ -20,6 +20,7 @@ import { AppIcon, SparkleIcon } from '@/src/components/AppIcon';
 import { ScreenBackdrop } from '@/src/components/ScreenBackdrop';
 import { SoftCard } from '@/src/components/SoftCard';
 import { parseAssistantIntent } from '@/src/domain/assistantIntent';
+import { buildAssistantTimeline, isTodayBriefing } from '@/src/domain/assistantTimeline';
 import {
   createChat,
   parseStoredChats,
@@ -44,6 +45,7 @@ import {
   type ScheduleDraftSlots,
 } from '@/src/domain/scheduleDraft';
 import { usePrivacy } from '@/src/state/PrivacyContext';
+import { useProgress } from '@/src/state/ProgressContext';
 import { useReview } from '@/src/state/ReviewContext';
 import { useSchedule } from '@/src/state/ScheduleContext';
 import { colors, radii, shadows } from '@/src/theme/tokens';
@@ -100,9 +102,10 @@ async function assistantFetch(path: string, init?: RequestInit): Promise<Respons
 }
 
 export default function AssistantScreen() {
-  const { items, add, addMany } = useSchedule();
+  const { items, add, addMany, toggle, ready: schedulesReady } = useSchedule();
   const { state: reviewState } = useReview();
   const { sensitiveEnabled, places } = usePrivacy();
+  const { applyCheckin, ready: progressReady } = useProgress();
   const [busy, setBusy] = useState(false);
   const [chatState, setChatState] = useState<AssistantChats>({ activeId: null, chats: [] });
   const [ready, setReady] = useState(false);
@@ -117,6 +120,9 @@ export default function AssistantScreen() {
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const sendingRef = useRef(false);
   const savingRef = useRef(false);
+  const togglingRef = useRef(new Set<string>());
+  const [togglingIds, setTogglingIds] = useState<string[]>([]);
+  const [toggleError, setToggleError] = useState('');
   const voice = useVoiceInput();
 
   useEffect(() => {
@@ -216,7 +222,7 @@ export default function AssistantScreen() {
     [dayISO, items, reviewState.reviews],
   );
 
-  function pushBot(text: string, extra?: Pick<ChatMessage, 'navigate' | 'confirmed'>) {
+  function pushBot(text: string, extra?: Pick<ChatMessage, 'navigate' | 'confirmed' | 'timelineDay'>) {
     setMessages((prev) => [
       ...prev,
       { id: newId(), role: 'bot', text, sensitive: sensitiveEnabled, ...extra },
@@ -260,6 +266,10 @@ export default function AssistantScreen() {
   }
 
   function replyWithQuery(text: string) {
+    if (isTodayBriefing(text)) {
+      pushBot('오늘 일정을 시간순으로 정리했어요. 😊', { timelineDay: localDayISO() });
+      return;
+    }
     const intent = parseAssistantIntent(text);
     const reply = buildAssistantReply(intent, ctx);
     pushBot(reply.text, { navigate: reply.navigate });
@@ -282,6 +292,7 @@ export default function AssistantScreen() {
       }
 
       const now = new Date();
+      const showTimeline = isTodayBriefing(text);
       const remote = await requestAssistantChat(
         {
           message: text,
@@ -304,12 +315,16 @@ export default function AssistantScreen() {
             reviews: reviewState.reviews,
             sensitiveEnabled,
             savedPlaces: sensitiveEnabled ? places : [],
+            showTimeline,
           },
         },
         assistantFetch,
       );
       if (remote.ok) {
-        pushBot(remote.text, { navigate: remote.navigate });
+        pushBot(remote.text, {
+          navigate: remote.navigate,
+          ...(showTimeline ? { timelineDay: localDayISO(now) } : {}),
+        });
         if (remote.proposals && remote.proposals.length > 1) {
           setSession({ phase: 'plan', slotsList: remote.proposals.map(proposalToDraftSlots), editingIndex: null });
         } else if (remote.proposal) {
@@ -329,6 +344,26 @@ export default function AssistantScreen() {
       sendingRef.current = false;
       setBusy(false);
       requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
+    }
+  }
+
+  async function toggleTimelineItem(id: string) {
+    if (togglingRef.current.has(id)) return;
+    togglingRef.current.add(id);
+    setTogglingIds(Array.from(togglingRef.current));
+    setToggleError('');
+    try {
+      const updated = await toggle(id);
+      if (!updated) {
+        setToggleError('일정을 찾을 수 없어요. 캘린더에서 확인해 주세요.');
+      } else if (progressReady) {
+        await applyCheckin(id, localDayISO(new Date(updated.startsAt)), updated.status === 'completed');
+      }
+    } catch {
+      setToggleError('완료 상태를 저장하지 못했어요. 다시 시도해 주세요.');
+    } finally {
+      togglingRef.current.delete(id);
+      setTogglingIds(Array.from(togglingRef.current));
     }
   }
 
@@ -456,6 +491,18 @@ export default function AssistantScreen() {
               m.role === 'bot' ? (
                 <View key={m.id} style={styles.botBubble}>
                   <Text style={styles.bubbleText}>{m.text}</Text>
+                  {m.timelineDay && schedulesReady ? (
+                    <AssistantTimelineCard
+                      dayISO={m.timelineDay}
+                      items={items}
+                      now={new Date(currentTime)}
+                      onToggle={(id) => void toggleTimelineItem(id)}
+                      togglingIds={togglingIds}
+                    />
+                  ) : null}
+                  {m.timelineDay && toggleError ? (
+                    <Text accessibilityRole="alert" style={styles.storageError}>{toggleError}</Text>
+                  ) : null}
                   {m.confirmed ? (
                     <View style={styles.savedBadge}>
                       <Text style={styles.savedBadgeText}>✓ 일정 확정됨</Text>
@@ -601,6 +648,71 @@ export default function AssistantScreen() {
         </View>
       </KeyboardAvoidingView>
     </ScreenBackdrop>
+  );
+}
+
+function AssistantTimelineCard({
+  dayISO, items, now, onToggle, togglingIds,
+}: {
+  dayISO: string;
+  items: ScheduleItem[];
+  now: Date;
+  onToggle: (id: string) => void;
+  togglingIds: string[];
+}) {
+  const timeline = buildAssistantTimeline(items, dayISO, now);
+  const schedules = timeline.rows.filter((row) => row.type === 'schedule');
+  const label = dayISO === localDayISO(now) ? '오늘 일정' : `${dayISO} 일정`;
+  return (
+    <View style={styles.timeline}>
+      <Text style={styles.timelineHeading}>{label} · {schedules.length}개</Text>
+      {schedules.length === 0 ? <Text style={styles.timelineEmpty}>등록된 일정이 없어요.</Text> : null}
+      {timeline.rows.map((row) => {
+        if (row.type === 'free') {
+          return (
+            <View key={`free-${row.startsAt}`} style={styles.timelineRow}>
+              <View style={styles.timelineCheckSpace} />
+              <Text style={styles.timelineTime}>{row.startHM}</Text>
+              <Text style={styles.timelineFree}>☕ {row.minutes}분 여유</Text>
+            </View>
+          );
+        }
+        const item = items.find((entry) => entry.id === row.id);
+        if (!item) return null;
+        const complete = item.status === 'completed';
+        const date = new Date(row.startsAt);
+        const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+        return (
+          <View key={item.id} style={styles.timelineRow}>
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityLabel={`${item.title} 완료`}
+              accessibilityState={{ checked: complete, disabled: togglingIds.includes(item.id) }}
+              disabled={togglingIds.includes(item.id)}
+              onPress={() => onToggle(item.id)}
+              style={styles.timelineCheckSpace}
+            >
+              <View style={[styles.timelineCheck, complete && styles.timelineCheckDone]}>
+                {complete ? <Text style={styles.timelineCheckMark}>✓</Text> : null}
+              </View>
+            </Pressable>
+            <Text style={styles.timelineTime}>{time}</Text>
+            <Text style={[styles.timelineTitle, complete && styles.timelineTitleDone]}>
+              {item.title}{row.startsAt !== new Date(item.startsAt).toISOString() ? ' (전날부터)' : ''}
+            </Text>
+          </View>
+        );
+      })}
+      {timeline.needsReview.length > 0 ? (
+        <View style={styles.timelineReview}>
+          <Text style={styles.timelineReviewTitle}>확인이 필요한 일정</Text>
+          <Text style={styles.timelineReviewText}>{timeline.needsReview.map((item) => item.title).join(', ')}</Text>
+        </View>
+      ) : null}
+      <Pressable accessibilityRole="button" onPress={() => router.push('/calendar')} style={styles.timelineLink}>
+        <Text style={styles.savedLink}>캘린더에서 보기</Text>
+      </Pressable>
+    </View>
   );
 }
 
@@ -873,6 +985,95 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '400',
     lineHeight: 23,
+  },
+  timeline: {
+    gap: 6,
+    minWidth: '100%',
+    paddingTop: 4,
+  },
+  timelineHeading: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 5,
+  },
+  timelineEmpty: {
+    color: colors.textMuted,
+    fontSize: 14,
+  },
+  timelineRow: {
+    alignItems: 'flex-start',
+    flexDirection: 'row',
+    minHeight: 32,
+  },
+  timelineCheckSpace: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 34,
+    minHeight: 28,
+  },
+  timelineCheck: {
+    alignItems: 'center',
+    borderColor: colors.textMuted,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    height: 21,
+    justifyContent: 'center',
+    width: 21,
+  },
+  timelineCheckDone: {
+    backgroundColor: colors.accentBlue,
+    borderColor: colors.accentBlue,
+  },
+  timelineCheckMark: {
+    color: colors.card,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  timelineTime: {
+    color: colors.textMuted,
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 28,
+    width: 50,
+  },
+  timelineTitle: {
+    color: colors.text,
+    flex: 1,
+    fontSize: 14,
+    lineHeight: 22,
+    paddingTop: 3,
+  },
+  timelineTitleDone: {
+    color: colors.textMuted,
+    textDecorationLine: 'line-through',
+  },
+  timelineFree: {
+    color: colors.textMuted,
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 28,
+  },
+  timelineReview: {
+    backgroundColor: colors.background,
+    borderRadius: 14,
+    gap: 5,
+    marginTop: 6,
+    padding: 12,
+  },
+  timelineReviewTitle: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  timelineReviewText: {
+    color: colors.textMuted,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  timelineLink: {
+    alignSelf: 'flex-start',
+    paddingVertical: 8,
   },
   cardEyebrow: {
     color: colors.accentBlue,

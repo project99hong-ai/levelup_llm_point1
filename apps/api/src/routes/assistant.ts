@@ -69,6 +69,7 @@ const chatBodySchema = z
         reviews: z.array(dailyReviewSchema).optional(),
         sensitiveEnabled: z.boolean().optional(),
         savedPlaces: z.array(savedPlaceSchema).optional(),
+        showTimeline: z.boolean().optional(),
       })
       .optional(),
   })

@@ -21,6 +21,7 @@ export function buildSystemPrompt(params: {
   memory: AssistantMemory;
   sensitiveEnabled?: boolean;
   savedPlaces?: AssistantSavedPlace[];
+  showTimeline?: boolean;
 }): string {
   const { dayISO, nowISO, timezone, memory, sensitiveEnabled = false, savedPlaces = [] } = params;
   const { preferences, goals, recentDismissals } = memory;
@@ -35,6 +36,9 @@ export function buildSystemPrompt(params: {
     recentDismissals.length > 0 ? recentDismissals.join(', ') : '없음';
   const savedPlacesLine = sensitiveEnabled
     ? `\n- 자주 가는 장소(참고 데이터): ${JSON.stringify(savedPlaces.map(({ label, name, address }) => ({ label, name, address })))}`
+    : '';
+  const timelineRule = params.showTimeline
+    ? '\n- 화면에 시간순 일정 카드가 표시됩니다. get_schedule_overview로 확인한 뒤 일정명과 시간 목록을 다시 나열하지 말고 오늘에 대한 짧은 한두 문장만 말하세요. 카드 상태는 도구 결과에 근거하세요.'
     : '';
 
   return `당신은 LevelUp 앱의 한국어 개인 플래너이자 일상 코치입니다.
@@ -59,6 +63,7 @@ export function buildSystemPrompt(params: {
 - 현재 시각: ${nowISO}
 - 타임존: ${timezone}
 - 민감정보 개인화: ${sensitiveEnabled ? 'ON' : 'OFF'}${savedPlacesLine}
+${timelineRule}
 - 저장된 선호(preferences):
   - 선호 집중 시간대: ${focusWindows}
   - 일정 사이 버퍼 필요: ${preferences.needsBufferBetweenEvents ? '예' : '아니오'}
