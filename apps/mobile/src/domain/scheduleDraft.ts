@@ -4,12 +4,97 @@ import { classifyTheme, type LifeTheme } from './lifeTheme.ts';
 export type ScheduleDraftSlots = {
   title: string;
   dayISO: string;
+  endDayISO?: string;
   startHM: string | null;
   endHM: string | null;
   place: string | null;
   notes: string | null;
   theme: LifeTheme;
 };
+
+export function calendarDetailsToDraft(input: {
+  title: string; dayISO: string; endDayISO?: string; startHM: string; endHM: string;
+}): { slots?: ScheduleDraftSlots; error?: string } {
+  const title = input.title.trim();
+  const dayISO = input.dayISO.trim();
+  if (input.endDayISO !== undefined && !input.endDayISO.trim()) return { error: '종료 날짜를 입력해 주세요.' };
+  const endDayISO = input.endDayISO?.trim() || dayISO;
+  const startHM = input.startHM.trim();
+  const endHM = input.endHM.trim();
+  if (!title) return { error: '일정 이름을 입력해 주세요.' };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dayISO)) return { error: '날짜를 2027-01-05 형식으로 입력해 주세요.' };
+  const validDay = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const [year, month, day] = value.split('-').map(Number);
+    const date = new Date(year, month - 1, day);
+    return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+  };
+  if (!validDay(dayISO) || !validDay(endDayISO)) {
+    return { error: '존재하는 날짜를 입력해 주세요.' };
+  }
+  const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  if (!clock.test(startHM) || !clock.test(endHM)) return { error: '시간을 14:00 형식으로 입력해 주세요.' };
+  if (endDayISO < dayISO || (endDayISO === dayISO && endHM <= startHM)) return { error: '종료 날짜와 시간은 시작 이후여야 해요.' };
+  return { slots: { title, dayISO, endDayISO, startHM, endHM, place: null, notes: null, theme: classifyTheme(title) } };
+}
+
+export function calendarDetailsFromConversation(messages: { role: string; text: string }[], today: string) {
+  const userTexts = messages.filter((m) => m.role === 'user').slice(-12).map((m) => m.text);
+  const text = userTexts.join('\n');
+  const assumptions: string[] = [];
+  const eventMatch = [...text.matchAll(/([가-힣A-Za-z0-9-]{2,24})\s*(연수|출장|행사|여행|박람회|약속|회의|미팅)/gi)].at(-1);
+  const title = eventMatch ? `${/[a-z]/i.test(eventMatch[1]) ? eventMatch[1].toUpperCase() : eventMatch[1]} ${eventMatch[2]}` : '';
+  const dateText = [...userTexts].reverse().find((entry) => /\d{1,2}\s*월\s*\d{1,2}\s*일/.test(entry)) ?? '';
+  const dates = [...dateText.matchAll(/(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일/g)];
+  const isRange = dates.length >= 2 && /부터|까지|~|∼/.test(dateText);
+  const match = isRange ? dates[0] : dates.at(-1);
+  let dayISO = '';
+  if (match) {
+    const month = Number(match[2]); const day = Number(match[3]);
+    let year = match[1] ? Number(match[1]) : Number(today.slice(0, 4));
+    if (!match[1] && /내년/.test(dateText.slice(Math.max(0, (match.index ?? 0) - 8), match.index))) year += 1;
+    else if (!match[1] && `${year}-${pad2(month)}-${pad2(day)}` < today) year += 1;
+    const candidate = new Date(year, month - 1, day);
+    if (candidate.getFullYear() === year && candidate.getMonth() === month - 1 && candidate.getDate() === day) {
+      dayISO = `${year}-${pad2(month)}-${pad2(day)}`;
+      if (!match[1]) assumptions.push(`연도는 ${year}년으로 예상했어요.`);
+    }
+  }
+  const travelContext = /연수|출장|여행|비행|출발/.test(text);
+  const timeText = [...userTexts].reverse().find((entry) =>
+    (!travelContext || /비행|출발|항공|공항/.test(entry)) && /\d{1,2}\s*시(?!간)|\b\d{1,2}:\d{2}\b/.test(entry));
+  let startHM = timeText ? extractTimes(timeText).startHM ?? '' : '';
+  if (!startHM && dayISO) {
+    startHM = '09:00';
+    assumptions.push('시작 시각은 임시로 09:00예요.');
+  }
+  const durationMatches = [...text.matchAll(/(\d{1,2})\s*일\s*(?:정도|동안|간|가(?:요|고)?|머물)/g)]
+    .filter((entry) => !/월\s*$/.test(text.slice(0, entry.index)));
+  const days = durationMatches.length ? Number(durationMatches.at(-1)![1]) : 0;
+  let endDayISO = dayISO;
+  if (dayISO && isRange) {
+    const endMatch = dates.at(-1)!;
+    const month = Number(endMatch[2]); const day = Number(endMatch[3]);
+    let year = endMatch[1] ? Number(endMatch[1]) : Number(dayISO.slice(0, 4));
+    if (!endMatch[1] && `${year}-${pad2(month)}-${pad2(day)}` < dayISO) year += 1;
+    const end = new Date(year, month - 1, day);
+    if (end.getFullYear() === year && end.getMonth() === month - 1 && end.getDate() === day) {
+      endDayISO = `${year}-${pad2(month)}-${pad2(day)}`;
+    }
+  } else if (dayISO && days > 1 && days <= 90) {
+    const [year, month, day] = dayISO.split('-').map(Number);
+    const end = new Date(year, month - 1, day + days - 1);
+    endDayISO = `${end.getFullYear()}-${pad2(end.getMonth() + 1)}-${pad2(end.getDate())}`;
+    assumptions.push(`${days}일을 출발일 포함으로 계산했어요.`);
+  } else if (dayISO) assumptions.push('종료일은 임시로 시작일과 같게 넣었어요.');
+  let endHM = '';
+  if (startHM) {
+    endHM = endDayISO && endDayISO !== dayISO ? '23:59' : addMinutes(startHM, 60);
+    if (endHM <= startHM && endDayISO === dayISO) endHM = '23:59';
+    assumptions.push(`종료 시각은 임시로 ${endHM}예요.`);
+  }
+  return { title, dayISO, endDayISO, startHM, endHM, assumptions };
+}
 
 export type InterviewQuestion = {
   id: 'start' | 'end' | 'place';
@@ -210,8 +295,8 @@ export function slotsToCreateInput(slots: ScheduleDraftSlots): ScheduleCreateInp
   const startHM = slots.startHM;
   const endHM = slots.endHM ?? addMinutes(startHM, 60);
   const startsAt = toISO(slots.dayISO, startHM);
-  let endsAt = toISO(slots.dayISO, endHM);
-  if (endsAt <= startsAt) {
+  let endsAt = toISO(slots.endDayISO ?? slots.dayISO, endHM);
+  if (!slots.endDayISO && endsAt <= startsAt) {
     endsAt = toISO(slots.dayISO, endHM, 1);
   }
   const input: ScheduleCreateInput = {

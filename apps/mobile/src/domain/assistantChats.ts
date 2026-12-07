@@ -32,12 +32,19 @@ export type AssistantChats = { activeId: string | null; chats: AssistantChat[] }
 export function shouldOfferCalendarSave(messages: ChatMessage[], phase: DraftSession['phase']): boolean {
   const last = messages.at(-1);
   if (phase !== 'idle' || last?.role !== 'bot' || last.confirmed) return false;
-  return last.text.split(/(?<=[?!。])|\n/).some((part) =>
+  const directOffer = last.text.split(/(?<=[?!。])|\n/).some((part) =>
     /[?？]/.test(part) &&
     /(캘린더|일정|출발|연수|여행|약속|행사)/.test(part) &&
     /(저장|추가|등록|기록)(?:해\s*둘|해\s*드릴|하|할|해볼|해\s*볼|해도)/.test(part) &&
     !/(저장|추가|등록|기록)하지\s*않/.test(part),
   );
+  if (directOffer) return true;
+  const askingForTime = /[?？]/.test(last.text) && /(몇\s*시|시각|시간)/.test(last.text) &&
+    /(초안|일정|기록)/.test(last.text);
+  const recentCalendarOffer = messages.slice(-8, -1).some((message) =>
+    message.role === 'bot' && /(캘린더|일정)/.test(message.text) && /(저장|추가|등록|기록)/.test(message.text),
+  );
+  return askingForTime && recentCalendarOffer;
 }
 
 export function planProgress(
@@ -83,6 +90,7 @@ function parseSession(session: DraftSession | undefined): DraftSession {
   const nullableString = (value: unknown) => value === null || typeof value === 'string';
   if (
     !slots || typeof slots.title !== 'string' || typeof slots.dayISO !== 'string' ||
+    (slots.endDayISO !== undefined && typeof slots.endDayISO !== 'string') ||
     !nullableString(slots.startHM) || !nullableString(slots.endHM) ||
     !nullableString(slots.place) || !nullableString(slots.notes) ||
     !['body', 'mind', 'spirit', 'bond', 'life'].includes(slots.theme)

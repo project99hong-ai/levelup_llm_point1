@@ -82,6 +82,7 @@ export function proposalToDraftSlots(proposal: AssistantProposal): ScheduleDraft
   return {
     title: proposal.title,
     dayISO: formatDayISO(start),
+    ...(formatDayISO(end) !== formatDayISO(start) ? { endDayISO: formatDayISO(end) } : {}),
     startHM: toLocalHM(start),
     endHM: toLocalHM(end),
     theme: proposal.category,

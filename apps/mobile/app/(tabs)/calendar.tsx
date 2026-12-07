@@ -8,7 +8,7 @@ import { DayGrid, WeekGrid } from '@/src/components/ScheduleGrid';
 import { TodoList } from '@/src/components/TodoList';
 import { WeekStrip } from '@/src/components/WeekStrip';
 import { THEME_META, normalizeTheme } from '@/src/domain/lifeTheme';
-import type { ScheduleItem } from '@/src/domain/schedule';
+import { schedulesOverlappingDay } from '@/src/domain/schedule';
 import { useProgress } from '@/src/state/ProgressContext';
 import { useSchedule } from '@/src/state/ScheduleContext';
 import { colors, radii, shadows } from '@/src/theme/tokens';
@@ -98,17 +98,6 @@ export default function CalendarScreen() {
   useEffect(() => {
     if (params.view === 'todo') setView('todo');
   }, [params.view]);
-  const itemsByDay = useMemo(() => {
-    const map = new Map<string, ScheduleItem[]>();
-    const sorted = [...items].sort((a, b) => a.startsAt.localeCompare(b.startsAt));
-    for (const item of sorted) {
-      const key = localDayISO(new Date(item.startsAt));
-      const list = map.get(key);
-      if (list) list.push(item);
-      else map.set(key, [item]);
-    }
-    return map;
-  }, [items]);
   const monthCells = useMemo(() => buildMonthCells(dayISO), [dayISO]);
   const today = localDayISO(new Date());
 
@@ -217,7 +206,7 @@ export default function CalendarScreen() {
                 {monthCells.map((cell, index) => {
                   const cellISO = cell ? localDayISO(cell) : `blank-${index}`;
                   const active = cellISO === dayISO;
-                  const dayItems = cell ? itemsByDay.get(cellISO) ?? [] : [];
+                  const dayItems = cell ? schedulesOverlappingDay(items, cellISO) : [];
                   const shown = dayItems.slice(0, MONTH_MAX_TITLES);
                   const hidden = dayItems.length - shown.length;
 

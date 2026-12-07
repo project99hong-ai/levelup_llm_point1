@@ -38,6 +38,13 @@ test('themeMinutesForDay sums durations by classified category', () => {
   assert.equal(totalMinutes(map), 150);
 });
 
+test('multi-day events only contribute the overlap with the selected day and week', () => {
+  const trip = createScheduleItem({ title: '연수', kind: 'event', category: 'life', startsAt: at('2027-01-05', 14), endsAt: at('2027-01-14', 23, 59) });
+  assert.equal(themeMinutesForDay([trip], '2027-01-10').life, 24 * 60);
+  assert.equal(themeMinutesForWeek([trip], '2027-01-10').life, 5 * 24 * 60 + 10 * 60);
+  assert.equal(themeMinutesForWeek([trip], '2027-01-13').life, 4 * 24 * 60 - 1);
+});
+
 test('themeMinutesForWeek spans Monday week and explainThemeBalance talks', () => {
   // 2025-12-08 is Monday
   const items = [

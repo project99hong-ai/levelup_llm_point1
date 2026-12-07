@@ -14,6 +14,13 @@ function hm(iso: string): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+function scheduleTimeLabel(item: ScheduleItem): string {
+  const start = new Date(item.startsAt);
+  const end = new Date(item.endsAt);
+  if (localDayISO(start) === localDayISO(end)) return `${hm(item.startsAt)}–${hm(item.endsAt)}`;
+  return `${start.getMonth() + 1}/${start.getDate()} ${hm(item.startsAt)}–${end.getMonth() + 1}/${end.getDate()} ${hm(item.endsAt)}`;
+}
+
 function localDayISO(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
@@ -114,7 +121,7 @@ function Block({
         </Text>
         {!compact && roomy ? (
           <Text numberOfLines={1} style={[styles.blockTime, narrow && styles.blockTimeNarrow]}>
-            {narrow ? hm(item.startsAt) : `${hm(item.startsAt)}–${hm(item.endsAt)}`}
+            {narrow ? hm(item.startsAt) : scheduleTimeLabel(item)}
           </Text>
         ) : null}
       </Pressable>
@@ -208,7 +215,7 @@ function OverlapSheet({
                   <Text numberOfLines={1} style={[styles.sheetRowTitle, completed && styles.titleDone]}>
                     {item.title}
                   </Text>
-                  <Text style={styles.blockTime}>{`${hm(item.startsAt)}–${hm(item.endsAt)}`}</Text>
+                  <Text style={styles.blockTime}>{scheduleTimeLabel(item)}</Text>
                 </View>
                 {onToggle ? (
                   <Pressable

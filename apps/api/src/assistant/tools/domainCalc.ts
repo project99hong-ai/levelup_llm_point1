@@ -167,6 +167,9 @@ export function computeScheduleOverview(
   const endDayISO = addDaysISO(startDayISO, days - 1);
   const prepEndDayISO = addDaysISO(startDayISO, 7);
   const nowMs = Date.parse(opts.nowISO);
+  const rangeStartMs = Date.parse(zonedLocalToISO(startDayISO, 0, 0, tz));
+  const nextDayMs = Date.parse(zonedLocalToISO(addDaysISO(startDayISO, 1), 0, 0, tz));
+  const rangeEndMs = Date.parse(zonedLocalToISO(addDaysISO(endDayISO, 1), 0, 0, tz));
 
   const items: OverviewScheduleEntry[] = [];
   const unfinishedOrMissedItems: OverviewScheduleEntry[] = [];
@@ -178,17 +181,17 @@ export function computeScheduleOverview(
     const entry = toOverviewEntry(item, tz, opts.includeSensitiveDetails);
     if (!entry) continue;
 
-    if (entry.dayISO >= startDayISO && entry.dayISO <= endDayISO) {
-      items.push(entry);
-    }
-
     const startMs = Date.parse(item.startsAt);
     const endMs = Date.parse(item.endsAt);
 
-    if (entry.dayISO === startDayISO && item.status !== 'skipped') {
+    if (startMs < rangeEndMs && endMs > rangeStartMs) {
+      items.push(entry);
+    }
+
+    if (startMs < nextDayMs && endMs > rangeStartMs && item.status !== 'skipped') {
       dayItemCount += 1;
       if (endMs > startMs) {
-        startDayIntervals.push({ startMs, endMs });
+        startDayIntervals.push({ startMs: Math.max(startMs, rangeStartMs), endMs: Math.min(endMs, nextDayMs) });
       }
     }
 
@@ -393,16 +396,19 @@ export function computeThemeBalance(
     bond: 0,
     life: 0,
   };
+  const periodStartMs = Date.parse(zonedLocalToISO(startDayISO, 0, 0, tz));
+  const periodEndMs = Date.parse(zonedLocalToISO(addDaysISO(endDayISO, 1), 0, 0, tz));
 
   for (const item of schedules) {
     if (item.status === 'skipped') continue;
     const startMs = Date.parse(item.startsAt);
     const endMs = Date.parse(item.endsAt);
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
-    const itemDay = dayISOInZone(item.startsAt, tz);
-    if (itemDay < startDayISO || itemDay > endDayISO) continue;
+    const overlapStart = Math.max(startMs, periodStartMs);
+    const overlapEnd = Math.min(endMs, periodEndMs);
+    if (overlapEnd <= overlapStart) continue;
     const theme = resolveItemTheme(item);
-    minuteTotals[theme] += Math.round((endMs - startMs) / 60_000);
+    minuteTotals[theme] += Math.round((overlapEnd - overlapStart) / 60_000);
   }
 
   const totalMinutes = LIFE_THEMES.reduce((sum, t) => sum + minuteTotals[t], 0);

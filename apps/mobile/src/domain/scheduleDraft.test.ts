@@ -1,5 +1,68 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as scheduleDraft from './scheduleDraft.ts';
+
+test('calendar details make a draft only when title, real date and same-day times are provided', () => {
+  const parse = (scheduleDraft as Record<string, unknown>).calendarDetailsToDraft as
+    (input: { title: string; dayISO: string; startHM: string; endHM: string }) => { slots?: { title: string; dayISO: string; startHM: string; endHM: string }; error?: string };
+  assert.equal(typeof parse, 'function');
+  const input = { title: ' CES 연수 출발 ', dayISO: '2027-01-05', startHM: '14:00', endHM: '15:00' };
+  const result = parse(input);
+  assert.equal(result.slots?.title, 'CES 연수 출발');
+  assert.equal(result.slots?.dayISO, '2027-01-05');
+  assert.equal(result.slots?.startHM, '14:00');
+  assert.equal(result.slots?.endHM, '15:00');
+  assert.ok(parse({ ...input, title: '' }).error);
+  assert.ok(parse({ ...input, dayISO: '2027-02-30' }).error);
+  assert.ok(parse({ ...input, startHM: '' }).error);
+  assert.ok(parse({ ...input, endHM: '13:00' }).error);
+  assert.ok(parse({ ...input, endHM: '14:00' }).error);
+});
+
+test('calendar card prefills the latest user-provided trip dates and time, marking estimates', () => {
+  const prefill = (scheduleDraft as Record<string, unknown>).calendarDetailsFromConversation as
+    (messages: { role: string; text: string }[], today: string) => { title: string; dayISO: string; endDayISO: string; startHM: string; endHM: string; assumptions: string[] };
+  assert.equal(typeof prefill, 'function');
+  const result = prefill([
+    { role: 'user', text: '미국 CES 연수를 가야 해서 영어 회화를 공부해야 해' },
+    { role: 'assistant', text: '출발일은 언제인가요?' },
+    { role: 'user', text: '1월 5일에 출발하고 10일 정도 가' },
+    { role: 'user', text: '오후 2시 비행기인가 그래' },
+  ], '2026-12-07');
+  assert.match(result.title, /CES.*연수/i);
+  assert.equal(result.dayISO, '2027-01-05');
+  assert.equal(result.endDayISO, '2027-01-14');
+  assert.equal(result.startHM, '14:00');
+  assert.equal(result.endHM, '23:59');
+  assert.ok(result.assumptions.length > 0);
+});
+
+test('a calendar draft preserves explicit ending date when creating the schedule', () => {
+  const parsed = scheduleDraft.calendarDetailsToDraft({ title: 'CES 연수', dayISO: '2027-01-05', endDayISO: '2027-01-14', startHM: '14:00', endHM: '23:59' });
+  assert.ok(parsed.slots);
+  const input = scheduleDraft.slotsToCreateInput(parsed.slots!);
+  assert.equal(input.startsAt, new Date(2027, 0, 5, 14, 0).toISOString());
+  assert.equal(input.endsAt, new Date(2027, 0, 14, 23, 59).toISOString());
+  assert.ok(scheduleDraft.calendarDetailsToDraft({ title: 'CES', dayISO: '2027-01-05', endDayISO: '2027-01-04', startHM: '14:00', endHM: '15:00' }).error);
+});
+
+test('a stated date range keeps the first date as departure and the second as return', () => {
+  const result = scheduleDraft.calendarDetailsFromConversation([
+    { role: 'user', text: 'CES 연수는 2027년 1월 5일부터 1월 15일까지야' },
+    { role: 'user', text: '오후 2시 출발해' },
+  ], '2026-12-07');
+  assert.equal(result.dayISO, '2027-01-05');
+  assert.equal(result.endDayISO, '2027-01-15');
+});
+
+test('a departure date is not mistaken for a trip duration', () => {
+  const result = scheduleDraft.calendarDetailsFromConversation([
+    { role: 'user', text: '부산 출장 1월 5일 가, 오후 2시 출발해' },
+  ], '2026-12-07');
+  assert.equal(result.title, '부산 출장');
+  assert.equal(result.dayISO, '2027-01-05');
+  assert.equal(result.endDayISO, '2027-01-05');
+});
 import {
   applyInterviewAnswer,
   buildConfirmDraft,

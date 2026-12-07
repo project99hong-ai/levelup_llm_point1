@@ -14,6 +14,11 @@ test('calendar save prompt offers a reply only for an unanswered invitation', ()
   assert.equal(offer([bot('영어 공부 시간을 알려 주실까요?')], 'idle'), false);
   assert.equal(offer([bot('캘린더에 저장해 둘까요?'), { id: 'u', role: 'user', text: '네', sensitive: false }], 'idle'), false);
   assert.equal(offer([bot('캘린더에 저장해 둘까요?')], 'confirm'), false);
+  assert.equal(offer([
+    bot('CES 연수 출발도 캘린더에 저장해 둘까요?'),
+    { id: 'u', role: 'user', text: '오후 2시 비행기야', sensitive: false },
+    bot('아직 종료 시간이 없어서 초안은 만들지 않았어요. 몇 시까지로 기록할까요?'),
+  ], 'idle'), true);
 });
 
 test('new conversations keep messages and draft sessions separate', () => {

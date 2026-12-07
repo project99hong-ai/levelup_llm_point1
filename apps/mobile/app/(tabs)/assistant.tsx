@@ -39,6 +39,8 @@ import { findConflicts, summarizeConflicts } from '@/src/domain/scheduleConflict
 import {
   applyInterviewAnswer,
   buildConfirmDraft,
+  calendarDetailsFromConversation,
+  calendarDetailsToDraft,
   missingInterviewQuestions,
   parseScheduleUtterance,
   shouldStartDraftSession,
@@ -80,7 +82,8 @@ function blankToNull(value: string): string | null {
 function formatDraftTime(slots: ScheduleDraftSlots): string {
   const start = slots.startHM ?? '09:00';
   const end = slots.endHM ?? '';
-  return end ? `${slots.dayISO} ${start}–${end}` : `${slots.dayISO} ${start}`;
+  const endDate = slots.endDayISO && slots.endDayISO !== slots.dayISO ? `${slots.endDayISO} ` : '';
+  return end ? `${slots.dayISO} ${start}–${endDate}${end}` : `${slots.dayISO} ${start}`;
 }
 
 function nowStamp(d = new Date()): string {
@@ -113,6 +116,7 @@ export default function AssistantScreen() {
   const [storageError, setStorageError] = useState(false);
   const [currentTime, setCurrentTime] = useState(() => Date.now());
   const [showChats, setShowChats] = useState(false);
+  const [calendarDetailsMessageId, setCalendarDetailsMessageId] = useState<string | null>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
   const activeChat = chatState.chats.find((chat) => chat.id === chatState.activeId);
   const draft = activeChat?.draft ?? '';
@@ -186,6 +190,7 @@ export default function AssistantScreen() {
   function startNewChat() {
     if (busy || sendingRef.current || savingRef.current || !ready) return;
     if (voice.listening) voice.stop();
+    setCalendarDetailsMessageId(null);
     const chat = createChat(newId(), new Date().toISOString());
     setChatState((prev) => ({
       activeId: chat.id,
@@ -197,6 +202,7 @@ export default function AssistantScreen() {
   function openChat(id: string) {
     if (busy || sendingRef.current || savingRef.current) return;
     if (voice.listening) voice.stop();
+    setCalendarDetailsMessageId(null);
     setChatState((prev) => ({ ...prev, activeId: id }));
     setShowChats(false);
   }
@@ -377,6 +383,17 @@ export default function AssistantScreen() {
     });
   }
 
+  function createCalendarDetailsDraft(slots: ScheduleDraftSlots) {
+    const confirm = buildConfirmDraft(slots, { sensitiveEnabled, homeLabel });
+    setMessages((prev) => [
+      ...prev,
+      { id: newId(), role: 'user', text: `${slots.title} · ${slots.dayISO} ${slots.startHM} ~ ${slots.endDayISO ?? slots.dayISO} ${slots.endHM}`, sensitive: sensitiveEnabled },
+      { id: newId(), role: 'bot', text: '입력한 일정의 초안이에요. 내용을 확인한 뒤 확정해 주세요.', sensitive: sensitiveEnabled },
+    ]);
+    setCalendarDetailsMessageId(null);
+    setSession({ phase: 'confirm', ...confirm, editing: false });
+  }
+
   async function confirmDraft() {
     if (session.phase !== 'confirm' || busy || savingRef.current) return;
     savingRef.current = true;
@@ -494,13 +511,22 @@ export default function AssistantScreen() {
                   <Text style={styles.bubbleText}>{m.text}</Text>
                   {m.id === messages[messages.length - 1]?.id && !draft.trim() && !busy &&
                     shouldOfferCalendarSave(messages, session.phase) ? (
+                    calendarDetailsMessageId === m.id ? (
+                    <CalendarDetailsCard
+                      messages={messages}
+                      today={localDayISO()}
+                      onCancel={() => setCalendarDetailsMessageId(null)}
+                      onCreate={createCalendarDetailsDraft}
+                    />
+                    ) : (
                     <Pressable
                       accessibilityRole="button"
-                      onPress={() => void send('네, 방금 말씀하신 일정을 캘린더에 저장하고 싶어요.')}
+                      onPress={() => setCalendarDetailsMessageId(m.id)}
                       style={({ pressed }) => [styles.confirmBtn, styles.saveOffer, pressed && styles.pressed]}
                     >
                       <Text style={styles.confirmText}>캘린더에 저장하기</Text>
                     </Pressable>
+                    )
                   ) : null}
                   {m.timelineDay && schedulesReady ? (
                     <AssistantTimelineCard
@@ -559,7 +585,7 @@ export default function AssistantScreen() {
             )}
             {session.phase === 'confirm' ? (
               <ConfirmDraftCard
-                confirmDisabled={busy}
+                confirmDisabled={busy || !validDraft(session.slots)}
                 editing={session.editing}
                 onChangeTheme={(theme) => patchConfirm({ theme })}
                 onConfirm={() => void confirmDraft()}
@@ -733,6 +759,54 @@ function draftConflictNote(items: ScheduleItem[], slots: ScheduleDraftSlots): st
   return conflicts.length > 0 ? `주의: ${summarizeConflicts(conflicts)}` : null;
 }
 
+function CalendarDetailsCard({ messages, today, onCancel, onCreate }: {
+  messages: ChatMessage[];
+  today: string;
+  onCancel: () => void;
+  onCreate: (slots: ScheduleDraftSlots) => void;
+}) {
+  const [initial] = useState(() => calendarDetailsFromConversation(messages, today));
+  const [title, setTitle] = useState(initial.title);
+  const [dayISO, setDayISO] = useState(initial.dayISO);
+  const [endDayISO, setEndDayISO] = useState(initial.endDayISO);
+  const [startHM, setStartHM] = useState(initial.startHM);
+  const [endHM, setEndHM] = useState(initial.endHM);
+  const [error, setError] = useState('');
+
+  function create() {
+    const result = calendarDetailsToDraft({ title, dayISO, endDayISO, startHM, endHM });
+    if (!result.slots) { setError(result.error ?? '입력한 내용을 확인해 주세요.'); return; }
+    onCreate(result.slots);
+  }
+
+  return (
+    <View style={styles.calendarDetails}>
+      <Text style={styles.cardEyebrow}>일정 정보 입력</Text>
+      <Text style={styles.hint}>대화에서 나온 내용을 채웠어요. 날짜와 시간을 확인하고 바꿀 수 있어요.</Text>
+      {initial.assumptions.filter((assumption) => {
+        if (assumption.startsWith('연도')) return dayISO === initial.dayISO;
+        if (assumption.startsWith('시작 시각')) return startHM === initial.startHM;
+        if (assumption.startsWith('종료 시각')) return endHM === initial.endHM;
+        return endDayISO === initial.endDayISO;
+      }).map((assumption) => <Text key={assumption} style={styles.hint}>{assumption}</Text>)}
+      <Field label="일정 이름" placeholder="예: CES 연수 출발" value={title} onChangeText={setTitle} />
+      <Field label="시작 날짜" placeholder="예: 2027-01-05" value={dayISO} onChangeText={setDayISO} />
+      <Field label="시작 시간" placeholder="예: 14:00" value={startHM} onChangeText={setStartHM} />
+      <Field label="종료 날짜" placeholder="예: 2027-01-14" value={endDayISO} onChangeText={setEndDayISO} />
+      <Field label="종료 시간" placeholder="예: 15:00" value={endHM} onChangeText={setEndHM} />
+      {error ? <Text accessibilityRole="alert" style={styles.storageError}>{error}</Text> : null}
+      <View style={styles.actionRow}>
+        <Pressable accessibilityRole="button" onPress={onCancel} style={styles.editBtn}>
+          <Text style={styles.editBtnText}>취소</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={create} style={styles.confirmBtnGrow}>
+          <Text style={styles.confirmText}>초안 만들기</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 function draftPlanConflictNote(items: ScheduleItem[], slotsList: ScheduleDraftSlots[], index: number): string | null {
   const target = slotsList[index];
   if (!validDraft(target)) return null;
@@ -756,7 +830,9 @@ function validDraft(slots: ScheduleDraftSlots): boolean {
   if (!slots.startHM || !slots.endHM || !clock.test(slots.startHM) || !clock.test(slots.endHM)) return false;
   const [year, month, day] = slots.dayISO.split('-').map(Number);
   const date = new Date(year, month - 1, day);
-  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return false;
+  if (slots.endDayISO) return Boolean(calendarDetailsToDraft({ title: slots.title, dayISO: slots.dayISO, endDayISO: slots.endDayISO, startHM: slots.startHM, endHM: slots.endHM }).slots);
+  return true;
 }
 
 function ConfirmDraftCard({
@@ -788,10 +864,16 @@ function ConfirmDraftCard({
       {editing ? (
         <View style={styles.editBlock}>
           <Field label="제목" onChangeText={(title) => onPatch({ title })} value={slots.title} />
+          <Field label="시작 날짜" onChangeText={(dayISO) => onPatch({ dayISO })} value={slots.dayISO} />
           <Field
             label="시작"
             onChangeText={(startHM) => onPatch({ startHM: blankToNull(startHM) })}
             value={slots.startHM ?? ''}
+          />
+          <Field
+            label="종료 날짜"
+            onChangeText={(endDayISO) => onPatch({ endDayISO })}
+            value={slots.endDayISO ?? slots.dayISO}
           />
           <Field
             label="종료"
@@ -872,16 +954,20 @@ function Field({
   label,
   value,
   onChangeText,
+  placeholder,
 }: {
   label: string;
   value: string;
   onChangeText: (value: string) => void;
+  placeholder?: string;
 }) {
   return (
     <View style={styles.field}>
       <Text style={styles.fieldLabel}>{label}</Text>
       <TextInput
+        accessibilityLabel={label}
         onChangeText={onChangeText}
+        placeholder={placeholder}
         placeholderTextColor={colors.textMuted}
         style={styles.fieldInput}
         value={value}
@@ -1171,6 +1257,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   saveOffer: { marginTop: 12, paddingHorizontal: 16 },
+  calendarDetails: { gap: 10, marginTop: 6 },
   confirmBtnGrow: {
     alignItems: 'center',
     backgroundColor: colors.accentBlue,

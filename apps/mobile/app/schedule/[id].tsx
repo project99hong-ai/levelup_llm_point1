@@ -70,6 +70,7 @@ function EditForm({ item }: { item: ScheduleItem }) {
   const { items, update, remove } = useSchedule();
   const [title, setTitle] = useState(item.title);
   const [day, setDay] = useState(localDay(item.startsAt));
+  const [endDay, setEndDay] = useState(localDay(item.endsAt));
   const [start, setStart] = useState(localHM(item.startsAt));
   const [end, setEnd] = useState(localHM(item.endsAt));
   const [place, setPlace] = useState(item.place ?? '');
@@ -83,11 +84,17 @@ function EditForm({ item }: { item: ScheduleItem }) {
   async function handleSave() {
     if (busy) return;
     if (!title.trim()) return setError('제목을 입력해 주세요.');
-    if (!DAY_RE.test(day)) return setError('날짜는 2026-12-07 형식으로 입력해 주세요.');
+    const validDay = (value: string) => {
+      if (!DAY_RE.test(value)) return false;
+      const [y, m, d] = value.split('-').map(Number);
+      const parsed = new Date(y, m - 1, d);
+      return parsed.getFullYear() === y && parsed.getMonth() === m - 1 && parsed.getDate() === d;
+    };
+    if (!validDay(day) || !validDay(endDay)) return setError('날짜는 2026-12-07 형식의 실제 날짜로 입력해 주세요.');
     if (!HM_RE.test(start) || !HM_RE.test(end)) return setError('시간은 09:00 형식으로 입력해 주세요.');
     const startsAt = toISO(day, start);
-    let endsAt = toISO(day, end);
-    if (endsAt <= startsAt) endsAt = toISO(day, end, 1);
+    const endsAt = toISO(endDay, end);
+    if (endsAt <= startsAt) return setError('종료 날짜와 시간은 시작 이후여야 해요.');
 
     const conflicts = findConflicts(items, { startsAt, endsAt }, { ignoreId: item.id });
     if (conflicts.length > 0 && !forceConflict) {
@@ -127,7 +134,8 @@ function EditForm({ item }: { item: ScheduleItem }) {
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <SoftCard style={styles.card}>
             <Field label="제목" value={title} onChangeText={setTitle} />
-            <Field label="날짜" value={day} onChangeText={setDay} placeholder="2026-12-07" />
+            <Field label="시작 날짜" value={day} onChangeText={(next) => { if (endDay === day) setEndDay(next); setDay(next); }} placeholder="2026-12-07" />
+            <Field label="종료 날짜" value={endDay} onChangeText={setEndDay} placeholder="2026-12-07" />
             <View style={styles.row}>
               <View style={styles.flex}>
                 <Field label="시작" value={start} onChangeText={setStart} placeholder="09:00" />

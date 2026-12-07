@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as schedule from './schedule.ts';
 import { createScheduleItem, schedulesForDay, toggleComplete, updateScheduleItem } from './schedule.ts';
 
 test('createScheduleItem assigns id and pending status', () => {
@@ -33,6 +34,16 @@ test('schedulesForDay filters by local calendar day of startsAt', () => {
   const day = schedulesForDay([a, b], '2026-12-06');
   assert.equal(day.length, 1);
   assert.equal(day[0]?.title, 'A');
+});
+
+test('a multi-day schedule appears on each overlapping local day, not after its end', () => {
+  const item = createScheduleItem({ title: 'CES 연수', kind: 'event', startsAt: new Date(2027, 0, 5, 14).toISOString(), endsAt: new Date(2027, 0, 14, 23, 59).toISOString() });
+  const overlapping = (schedule as Record<string, unknown>).schedulesOverlappingDay as typeof schedulesForDay;
+  assert.equal(typeof overlapping, 'function');
+  assert.equal(overlapping([item], '2027-01-05').length, 1);
+  assert.equal(overlapping([item], '2027-01-10').length, 1);
+  assert.equal(overlapping([item], '2027-01-14').length, 1);
+  assert.equal(overlapping([item], '2027-01-15').length, 0);
 });
 
 test('toggleComplete flips pending to completed', () => {

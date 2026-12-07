@@ -82,6 +82,14 @@ export function schedulesForDay(items: ScheduleItem[], dayISO: string): Schedule
     .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
 }
 
+export function schedulesOverlappingDay(items: ScheduleItem[], dayISO: string): ScheduleItem[] {
+  const [year, month, day] = dayISO.split('-').map(Number);
+  const start = new Date(year, month - 1, day).getTime();
+  const end = new Date(year, month - 1, day + 1).getTime();
+  return items.filter((item) => Date.parse(item.startsAt) < end && Date.parse(item.endsAt) > start)
+    .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+}
+
 export function toggleComplete(item: ScheduleItem, atISO: string = new Date().toISOString()): ScheduleItem {
   if (item.status === 'completed') {
     return { ...item, status: 'pending', completedAt: null };

@@ -64,6 +64,21 @@ function makeContext(overrides: Partial<AssistantToolContext> = {}): AssistantTo
   };
 }
 
+test('schedule overview includes an ongoing multi-day event and clips busy time to the queried day', () => {
+  const event = makeItem({ id: 'trip', title: 'CES 연수', startsAt: '2027-01-05T14:00:00+09:00', endsAt: '2027-01-14T23:59:00+09:00' });
+  const result = computeScheduleOverview([event], { startDayISO: '2027-01-10', days: 1, nowISO: '2027-01-10T12:00:00+09:00', timezone: 'Asia/Seoul' });
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0]?.title, 'CES 연수');
+  assert.equal(result.dayItemCount, 1);
+  assert.equal(result.totalBusyMinutes, 1440);
+});
+
+test('theme balance clips a multi-day schedule to the requested week', () => {
+  const event = makeItem({ id: 'trip', title: 'CES 연수', startsAt: '2027-01-05T14:00:00+09:00', endsAt: '2027-01-14T23:59:00+09:00' });
+  const result = computeThemeBalance([event], { dayISO: '2027-01-13', period: 'week', timezone: 'Asia/Seoul' });
+  assert.equal(result.themes.life.minutes, 4 * 24 * 60 - 1);
+});
+
 test('time helpers convert Asia/Seoul and DST timezones accurately', () => {
   assert.equal(zonedLocalToISO('2026-12-07', 19, 0, 'Asia/Seoul'), '2026-12-07T10:00:00.000Z');
   assert.equal(zonedLocalToISO('2026-12-07', 8, 30, 'Asia/Seoul'), '2026-12-06T23:30:00.000Z');

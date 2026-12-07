@@ -5,7 +5,7 @@ import {
   themeLabel,
   type LifeTheme,
 } from './lifeTheme.ts';
-import { formatDayISO, parseDayParts, weekStartMondayISO } from './weeklyCheck.ts';
+import { parseDayParts, weekStartMondayISO } from './weeklyCheck.ts';
 
 export type ThemeMinutes = Record<LifeTheme, number>;
 
@@ -20,14 +20,6 @@ export function durationMinutes(item: ScheduleItem): number {
   return Math.round(ms / 60_000);
 }
 
-function dayKey(iso: string): string {
-  const d = new Date(iso);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
 export function accumulateThemeMinutes(items: ScheduleItem[]): ThemeMinutes {
   const out = emptyThemeMinutes();
   for (const item of items) {
@@ -39,26 +31,37 @@ export function accumulateThemeMinutes(items: ScheduleItem[]): ThemeMinutes {
   return out;
 }
 
+function accumulateThemeMinutesWithin(items: ScheduleItem[], start: Date, end: Date): ThemeMinutes {
+  const out = emptyThemeMinutes();
+  for (const item of items) {
+    if (item.status === 'skipped') continue;
+    const from = Math.max(Date.parse(item.startsAt), start.getTime());
+    const until = Math.min(Date.parse(item.endsAt), end.getTime());
+    if (Number.isFinite(from) && Number.isFinite(until) && until > from) {
+      out[normalizeTheme(item.category)] += Math.round((until - from) / 60_000);
+    }
+  }
+  return out;
+}
+
 export function themeMinutesForDay(items: ScheduleItem[], dayISO: string): ThemeMinutes {
-  return accumulateThemeMinutes(items.filter((i) => dayKey(i.startsAt) === dayISO));
+  const { date } = parseDayParts(dayISO);
+  const end = new Date(date);
+  end.setDate(end.getDate() + 1);
+  return accumulateThemeMinutesWithin(items, date, end);
 }
 
 export function themeMinutesForWeek(items: ScheduleItem[], dayISO: string): ThemeMinutes {
   const start = weekStartMondayISO(dayISO);
   const { date } = parseDayParts(start);
-  const days = new Set<string>();
-  for (let i = 0; i < 7; i += 1) {
-    const d = new Date(date);
-    d.setDate(date.getDate() + i);
-    days.add(formatDayISO(d));
-  }
-  return accumulateThemeMinutes(items.filter((i) => days.has(dayKey(i.startsAt))));
+  const end = new Date(date);
+  end.setDate(end.getDate() + 7);
+  return accumulateThemeMinutesWithin(items, date, end);
 }
 
 export function themeMinutesForMonth(items: ScheduleItem[], dayISO: string): ThemeMinutes {
   const { y, m } = parseDayParts(dayISO);
-  const prefix = `${y}-${String(m).padStart(2, '0')}-`;
-  return accumulateThemeMinutes(items.filter((i) => dayKey(i.startsAt).startsWith(prefix)));
+  return accumulateThemeMinutesWithin(items, new Date(y, m - 1, 1), new Date(y, m, 1));
 }
 
 export function totalMinutes(map: ThemeMinutes): number {

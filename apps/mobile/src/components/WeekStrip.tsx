@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { THEME_META, normalizeTheme, type LifeTheme } from '../domain/lifeTheme';
-import { ScheduleItem } from '../domain/schedule';
+import { schedulesOverlappingDay, type ScheduleItem } from '../domain/schedule';
 import { colors, radii, shadows } from '../theme/tokens';
 
 type WeekStripProps = {
@@ -23,21 +23,10 @@ function localDayISO(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
-function itemDayISO(item: ScheduleItem) {
-  return localDayISO(new Date(item.startsAt));
-}
-
 export function WeekStrip({ items, onSelect, selectedDayISO }: WeekStripProps) {
   const selected = dateFromDayISO(selectedDayISO);
   const weekStart = new Date(selected);
   weekStart.setDate(selected.getDate() - selected.getDay());
-
-  const themeByDay = new Map<string, LifeTheme>();
-  for (const item of items) {
-    const key = itemDayISO(item);
-    if (themeByDay.has(key)) continue;
-    themeByDay.set(key, normalizeTheme(item.category));
-  }
 
   const days = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(weekStart);
@@ -50,7 +39,8 @@ export function WeekStrip({ items, onSelect, selectedDayISO }: WeekStripProps) {
       {days.map((day) => {
         const dayISO = localDayISO(day);
         const active = dayISO === selectedDayISO;
-        const theme = themeByDay.get(dayISO);
+        const first = schedulesOverlappingDay(items, dayISO)[0];
+        const theme: LifeTheme | undefined = first ? normalizeTheme(first.category) : undefined;
         const hasItem = !!theme;
         const dotColor = theme ? THEME_META[theme].color : undefined;
 
